@@ -53,11 +53,8 @@ export interface Collection {
 export const studioEnvironment: Environment = {
   sky: 'Studio', ground: 'Island', skyTint: '#ffffff', groundTint: '#56613b', fog: 0, wind: 19, grass: 64, wildlife: false,
 }
-export const forestEnvironment: Environment = {
-  sky: 'Daylight', ground: 'Island', skyTint: '#ffffff', groundTint: '#657545', fog: 30, wind: 28, grass: 80, wildlife: true,
-}
-export const exploreEnvironment: Environment = {
-  sky: 'Dawn', ground: 'Field', skyTint: '#ffffff', groundTint: '#627345', fog: 56, wind: 36, grass: 100, wildlife: true,
+export const woodlandEnvironment: Environment = {
+  sky: 'Daylight', ground: 'Field', skyTint: '#ffffff', groundTint: '#627345', fog: 34, wind: 36, grass: 100, wildlife: true,
 }
 export const defaultForest: ForestSettings = {
   seed: 66231, count: 50, population: 50, variation: 35, spacing: 3.8, canopy: 72, fungi: 8, placement: 'random', source: 'presets',

@@ -2,7 +2,7 @@ import * as T from 'three'
 
 export type Form = 'oak' | 'pine' | 'cherry' | 'fern' | 'grass' | 'daisy' | 'wild'
 export type RenderStyle = 'poly' | 'realistic' | 'ultra'
-export const architectures = ['Tree', 'Conifer', 'Palm', 'Shrub', 'Herb', 'Fern', 'Grass', 'Vine', 'Succulent', 'Fungus'] as const
+export const architectures = ['Tree', 'Conifer', 'Palm', 'Shrub', 'Herb', 'Fern', 'Grass', 'Vine', 'Creeper', 'Succulent', 'Fungus'] as const
 export type Architecture = typeof architectures[number]
 export const bladeShapes = ['Oval', 'Lance', 'Lobed', 'Serrated', 'Needle', 'Round', 'Heart'] as const
 export interface Organ {
@@ -267,6 +267,7 @@ function tree(p: Plant, mesh: MeshData, rng: () => number, detail: number, leafy
   const crownBulge = wildShape ? .54 + wildShape() * .56 : .75
   const wood = new T.Color(p.bark)
   const leaf = new T.Color(p.leaf)
+  const palette = [leaf, ...(p.palette ?? []).map(tint => new T.Color(tint))]
   const stemLean = (rng() - .5) * h * .16
   const bend = (rng() - .5) * h * .095
   const stem = (t: number) => v(stemLean * t + Math.sin(t * 6.7) * h * .035 * t, t * h, bend * t + Math.sin(t * 8) * h * .025 * t)
@@ -274,6 +275,7 @@ function tree(p: Plant, mesh: MeshData, rng: () => number, detail: number, leafy
   const foliage = (center: T.Vector3, radius: number, squash: number) => {
     const rng = random(foliageSeed())
     if (!leafy) return
+    const baseColor = palette[Math.abs(Math.floor(center.x * 6 + center.y * 8 + center.z * 4)) % palette.length]
     if (mesh.realistic) {
       const count = Math.round((34 + p.density * 1.50) * detail)
       const leaves = Array.from({ length: count }, () => {
@@ -282,7 +284,7 @@ function tree(p: Plant, mesh: MeshData, rng: () => number, detail: number, leafy
         const r = Math.cbrt(rng())
         const hor = Math.sqrt(1 - y * y) * r
         const position = center.clone().add(v(Math.cos(angle) * hor * radius, y * r * radius * squash, Math.sin(angle) * hor * radius))
-        const tint = leaf.clone().offsetHSL((rng() - .5) * .055, (rng() - .5) * .086, (rng() - .47) * .135)
+        const tint = baseColor.clone().offsetHSL((rng() - .5) * .055, (rng() - .5) * .086, (rng() - .47) * .135)
           .multiplyScalar(.79 + rng() * .3 + Math.max(0, y) * .18)
         const size = radius * (.15 + rng() * .21) / Math.cbrt(detail)
         const direction = v(Math.cos(angle) + (rng() - .5), (rng() - .35) * 1.3, Math.sin(angle) + (rng() - .5))
@@ -296,7 +298,7 @@ function tree(p: Plant, mesh: MeshData, rng: () => number, detail: number, leafy
       return
     }
     const count = Math.round((pine ? 14 + p.density * .37 : 12 + p.density * .87) * detail)
-    const core = leaf.clone().multiplyScalar(.42 + rng() * .27)
+    const core = baseColor.clone().multiplyScalar(.42 + rng() * .27)
     const coreRadius = radius * (.20 + p.density * .0049)
     mesh.poly(center, v(coreRadius, coreRadius * squash, coreRadius), core, rng)
     for (let i = 0; i < count; i++) {
@@ -305,7 +307,7 @@ function tree(p: Plant, mesh: MeshData, rng: () => number, detail: number, leafy
       const r = Math.cbrt(rng())
       const hor = Math.sqrt(1 - y * y) * r
       const at = center.clone().add(v(Math.cos(angle) * hor * radius, y * r * radius * squash, Math.sin(angle) * hor * radius))
-      const tint = leaf.clone().offsetHSL((rng() - .48) * (cherry ? .078 : .094), (rng() - .5) * .10, (rng() - .45) * .17)
+      const tint = baseColor.clone().offsetHSL((rng() - .48) * (cherry ? .078 : .094), (rng() - .5) * .10, (rng() - .45) * .17)
       tint.multiplyScalar(.72 + rng() * .40 + Math.max(0, y) * .19)
       const size = radius * (.092 + rng() * .164) / Math.cbrt(detail)
       mesh.poly(at, v(size, size * (.48 + .36 * rng()), size * (.67 + .4 * rng())), tint, rng)
@@ -388,6 +390,7 @@ function understory(p: Plant, mesh: MeshData, rng: () => number, leafy: boolean)
   const h = p.height
   const w = p.spread
   const foliage = new T.Color(p.leaf)
+  const palette = [foliage, ...(p.palette ?? []).map(tint => new T.Color(tint))]
   const stem = new T.Color(p.bark)
   const count = Math.max(3, Math.round(p.branches * (p.form === 'grass' ? 1 + p.density / 35 : 1)))
   for (let i = 0; i < count; i++) {
@@ -397,7 +400,7 @@ function understory(p: Plant, mesh: MeshData, rng: () => number, leafy: boolean)
     const rise = h * (.48 + rng() * .52)
     const reach = w * (.13 + rng() * .37)
     const out = (t: number) => radial.clone().multiplyScalar(reach * t ** 1.55).setY(rise * (p.form === 'fern' ? Math.sin(t * 2.05) : t))
-    const tint = foliage.clone().offsetHSL((rng() - .5) * .13, (rng() - .5) * .18, (rng() - .5) * .21)
+    const tint = palette[i % palette.length].clone().offsetHSL((rng() - .5) * .13, (rng() - .5) * .18, (rng() - .5) * .21)
     const points = Array.from({ length: 10 }, (_, j) => out(j / 9))
     if (p.form === 'grass') {
       for (let j = 0; leafy && j < points.length - 1; j++) {
@@ -521,7 +524,7 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
       const shade = leafFrom(r).offsetHSL((r() - .5) * .10, (r() - .5) * .14, (r() - .5) * .18)
       const length = g.leafSize * (.52 + r() * 1.05) / Math.max(.5, Math.cbrt(detail))
       if (mesh.realistic || architecture === 'Conifer') {
-        mesh.leaf(at, v(Math.cos(a), y * .75 + .16, Math.sin(a)), length, length * g.leafWidth, shade, r() * tau, architecture === 'Conifer' ? 'Needle' : 'Oval', .43, mesh.ultra && detail > .32)
+        mesh.leaf(at, v(Math.cos(a), y * .75 + .16, Math.sin(a)), length, length * g.leafWidth, shade, r() * tau, architecture === 'Conifer' ? 'Needle' : 'Oval', .43, mesh.ultra && detail > .12)
       } else {
         mesh.poly(at, v(length * g.leafWidth, length * .38, length * .68), shade, r)
       }
@@ -598,11 +601,16 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
     }
     const palm = architecture === 'Palm'
     const vine = architecture === 'Vine'
+    const creeper = architecture === 'Creeper'
     const fern = architecture === 'Fern'
     const grass = architecture === 'Grass'
     const succulent = architecture === 'Succulent'
     const root = palm ? base(.93) : radial.clone().multiplyScalar(reach * .12)
     const at = (t: number) => {
+      if (creeper) {
+        const direction = a + Math.sin(t * Math.PI * 1.4) * g.curl
+        return v(Math.cos(direction) * reach * t, rise * (Math.sin(t * Math.PI * 2.7) ** 2 * .55 + .10 * t), Math.sin(direction) * reach * t)
+      }
       if (vine) {
         const twist = a + t * tau * (.40 + g.curl * 1.45)
         const radius = w * (.10 + t * .34)

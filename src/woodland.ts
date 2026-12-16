@@ -20,6 +20,7 @@ type WoodlandOptions = {
   canopy?: number
   fungi?: number
   grass?: number
+  variation?: number
 }
 type Tile = { root: T.Group; own: T.BufferGeometry[]; x: number; z: number; near: boolean }
 type TileCoordinate = { x: number; z: number; distance: number }
@@ -328,7 +329,7 @@ export class Woodland {
         leafSize: Math.max(growth.leafSize, plant.spread * .071),
       },
     }
-    const geometry = generatePlant(profile, near ? .10 : .18, foliage, near ? style : 'poly')
+    const geometry = generatePlant(profile, near ? .15 : .18, foliage, near ? style : 'poly')
     this.reusablePlants.set(key, geometry)
     return geometry
   }
@@ -372,7 +373,7 @@ export class Woodland {
       const plant = plants[plantIndex]
       const threshold = isTree ? 5.1 + plant.spread * .1 : 1.9
       if (pathDistance(x, z) < threshold) return
-      const size = isTree ? .72 + .55 * r() : .66 + .65 * r()
+      const size = 1 + (r() - .5) * (this.options.variation ?? 35) / 100 * (isTree ? 1.12 : 1.32)
       position.set(x, habitat.elevation - .02, z)
       rotation.setFromAxisAngle(yaw, r() * TAU)
       scale.setScalar(size)
@@ -471,133 +472,3 @@ export class Woodland {
   }
 }
 
-const flightKeys = new Set([
-  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyC', 'Space',
-  'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-])
-
-export class Flight {
-  private active = false
-  private keys = new Set<string>()
-  private pointer = -1
-  private point = new T.Vector2()
-  private angles = new T.Euler(0, 0, 0, 'YXZ')
-  private movement = new T.Vector3()
-  private velocity = new T.Vector3()
-  private forward = new T.Vector3()
-  private right = new T.Vector3()
-  private looked = false
-  private canvas: HTMLCanvasElement
-  private camera: T.PerspectiveCamera
-  private ground: (x: number, z: number) => number
-
-  constructor(canvas: HTMLCanvasElement, camera: T.PerspectiveCamera,
-    ground: (x: number, z: number) => number) {
-    this.canvas = canvas
-    this.camera = camera
-    this.ground = ground
-    window.addEventListener('keydown', event => {
-      if (!this.active || !flightKeys.has(event.code)) return
-      const target = event.target
-      if (target instanceof HTMLElement && target.closest('input, select, textarea, button, dialog, [contenteditable]')) return
-      if (event.metaKey || event.ctrlKey || event.altKey) return
-      event.preventDefault()
-      this.setKey(event.code, true)
-    })
-    window.addEventListener('keyup', event => this.setKey(event.code, false))
-    window.addEventListener('blur', () => this.release())
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) this.release()
-    })
-    canvas.addEventListener('pointerdown', event => {
-      if (!this.active || event.button !== 0 || !event.isPrimary) return
-      this.pointer = event.pointerId
-      this.point.set(event.clientX, event.clientY)
-      canvas.setPointerCapture(event.pointerId)
-      canvas.style.cursor = 'grabbing'
-    })
-    canvas.addEventListener('pointermove', event => {
-      if (!this.active) return
-      const locked = document.pointerLockElement === canvas
-      if (!locked && this.pointer !== event.pointerId) return
-      const dx = locked ? event.movementX : event.clientX - this.point.x
-      const dy = locked ? event.movementY : event.clientY - this.point.y
-      this.point.set(event.clientX, event.clientY)
-      this.look(dx, dy)
-    })
-    const end = (event: PointerEvent) => {
-      if (this.pointer !== event.pointerId) return
-      this.pointer = -1
-      if (this.active) canvas.style.cursor = 'grab'
-    }
-    canvas.addEventListener('pointerup', end)
-    canvas.addEventListener('pointercancel', end)
-    canvas.addEventListener('lostpointercapture', end)
-  }
-
-  get enabled() { return this.active }
-
-  set enabled(value: boolean) {
-    if (this.active === value) return
-    this.active = value
-    this.release()
-    if (value) this.angles.setFromQuaternion(this.camera.quaternion, 'YXZ')
-    this.canvas.style.cursor = value ? 'grab' : ''
-  }
-
-  setKey(code: string, down: boolean) {
-    if (down && this.active && flightKeys.has(code)) this.keys.add(code)
-    else this.keys.delete(code)
-  }
-
-  look(dx: number, dy: number) {
-    if (!this.active || (!dx && !dy)) return
-    this.angles.y -= dx * .0039
-    this.angles.x = clamp(this.angles.x - dy * .0039, -Math.PI * .48, Math.PI * .48)
-    this.camera.quaternion.setFromEuler(this.angles)
-    this.looked = true
-  }
-
-  reset() {
-    this.release()
-    const x = 1.5, z = 21
-    this.camera.position.set(x, this.ground(x, z) + 5.4, z)
-    this.angles.set(-.065, -.035, 0, 'YXZ')
-    this.camera.quaternion.setFromEuler(this.angles)
-    this.looked = true
-  }
-
-  update(dt: number) {
-    if (!this.active) return false
-    const step = clamp(dt, 0, .064)
-    const arrowsX = Number(this.keys.has('ArrowRight')) - Number(this.keys.has('ArrowLeft'))
-    const arrowsY = Number(this.keys.has('ArrowDown')) - Number(this.keys.has('ArrowUp'))
-    this.look(arrowsX * step * 275, arrowsY * step * 275)
-    const turned = this.looked
-    this.looked = false
-    this.forward.set(-Math.sin(this.angles.y), 0, -Math.cos(this.angles.y))
-    this.right.set(Math.cos(this.angles.y), 0, -Math.sin(this.angles.y))
-    this.movement.copy(this.forward).multiplyScalar(Number(this.keys.has('KeyW')) - Number(this.keys.has('KeyS')))
-      .addScaledVector(this.right, Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA')))
-    this.movement.y = Number(this.keys.has('KeyE') || this.keys.has('Space')) - Number(this.keys.has('KeyQ') || this.keys.has('KeyC'))
-    if (this.movement.lengthSq() > 1) this.movement.normalize()
-    const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')
-    this.movement.multiplyScalar(boost ? 43 : 14)
-    this.velocity.lerp(this.movement, 1 - Math.exp(-step * 9))
-    if (this.velocity.lengthSq() < .001) return turned
-    this.camera.position.addScaledVector(this.velocity, step)
-    const floor = this.ground(this.camera.position.x, this.camera.position.z) + .85
-    if (this.camera.position.y < floor) {
-      this.camera.position.y = floor
-      this.velocity.y = Math.max(0, this.velocity.y)
-    }
-    return true
-  }
-
-  private release() {
-    this.keys.clear()
-    this.velocity.set(0, 0, 0)
-    if (this.pointer >= 0 && this.canvas.hasPointerCapture(this.pointer)) this.canvas.releasePointerCapture(this.pointer)
-    this.pointer = -1
-  }
-}

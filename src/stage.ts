@@ -182,8 +182,8 @@ export class Stage {
 
   frame() {
     if (this.forest) {
-      this.controls.target.set(0, 7, 0)
-      this.camera.position.set(32, 24, 38)
+      this.controls.target.set(-5, 7.5, -8)
+      this.camera.position.set(40, 47, 46)
       this.controls.minDistance = 2
       this.controls.maxDistance = 240
       this.controls.update()
@@ -269,25 +269,58 @@ export class Stage {
     return this.island.visible ? terrainHeight(x, z, this.radius) : 0
   }
 
-  groundPoint(clientX: number, clientY: number) {
-    if (this.mode === 'studio') return null
+  private pointerRay(clientX: number, clientY: number) {
     const { left, top, width, height } = this.renderer.domElement.getBoundingClientRect()
     const at = new T.Vector2(2 * (clientX - left) / width - 1, 1 - 2 * (clientY - top) / height)
     const ray = new T.Raycaster()
     ray.setFromCamera(at, this.camera)
+    return ray.ray
+  }
+
+  pickPlant(clientX: number, clientY: number, plants: Plant[]) {
+    if (!this.forest) return undefined
+    const ray = this.pointerRay(clientX, clientY)
+    const sphere = new T.Sphere()
+    const hit = new T.Vector3()
+    const matrix = new T.Matrix4()
+    let closest = 150
+    let selected: Plant | undefined
+    this.world.traverse(object => {
+      if (!(object instanceof T.InstancedMesh) || typeof object.userData.specimen !== 'number') return
+      const plant = plants[object.userData.specimen]
+      if (!plant) return
+      if (!object.boundingSphere) object.computeBoundingSphere()
+      if (!object.boundingSphere || !ray.intersectsSphere(sphere.copy(object.boundingSphere).applyMatrix4(object.matrixWorld))) return
+      if (!object.geometry.boundingSphere) object.geometry.computeBoundingSphere()
+      if (!object.geometry.boundingSphere) return
+      for (let i = 0; i < object.count; i++) {
+        object.getMatrixAt(i, matrix)
+        matrix.premultiply(object.matrixWorld)
+        sphere.copy(object.geometry.boundingSphere).applyMatrix4(matrix)
+        if (!ray.intersectSphere(sphere, hit)) continue
+        const distance = ray.origin.distanceTo(hit)
+        if (distance < closest) { closest = distance; selected = plant }
+      }
+    })
+    return selected
+  }
+
+  groundPoint(clientX: number, clientY: number) {
+    if (this.mode === 'studio') return null
+    const ray = this.pointerRay(clientX, clientY)
     const point = new T.Vector3()
     const limit = this.mode === 'forest' ? 105 : 350
     for (let t = .4; t < limit; t += .8) {
-      ray.ray.at(t, point)
+      ray.at(t, point)
       if (point.y > this.groundHeight(point.x, point.z)) continue
       let low = t - .8, high = t
       for (let i = 0; i < 8; i++) {
         const mid = (low + high) * .5
-        ray.ray.at(mid, point)
+        ray.at(mid, point)
         if (point.y > this.groundHeight(point.x, point.z)) low = mid
         else high = mid
       }
-      ray.ray.at(high, point)
+      ray.at(high, point)
       if (this.island.visible && Math.hypot(point.x, point.z) > this.radius * .96) return null
       return point
     }
@@ -327,15 +360,14 @@ export class Stage {
 
   grove(plants: Plant[], settings: Forest, reframe: boolean, leafy: boolean, manual: Placement[] = []) {
     this.forest = true
-    this.radius = 35
+    this.radius = 25
     this.height = Math.max(2, ...plants.map(plant => plant.height))
-    if (this.island.visible) this.makeIsland(this.radius, settings.seed, true)
     if (this.world.visible) {
       this.woodland.configure({
         seed: settings.seed, plants, style: this.style, foliage: leafy,
         populate: this.mode === 'forest' && settings.placement !== 'manual', wooded: this.mode === 'forest',
         ground: this.environment.groundTint, density: (settings.source === 'wild' ? settings.population : settings.count) / 50, spacing: settings.spacing,
-        canopy: settings.canopy, fungi: settings.fungi, grass: this.environment.grass,
+        canopy: settings.canopy, fungi: settings.fungi, grass: this.environment.grass, variation: settings.variation,
       })
     }
     clear(this.specimen)
@@ -396,7 +428,7 @@ export class Stage {
 
   async exportObject(format: 'glb' | 'obj') {
     const model = new T.Group()
-    model.name = this.forest ? 'Forest Plot' : 'Plant Specimen'
+    model.name = this.forest ? 'Woodland' : 'Plant Specimen'
     if (this.forest) {
       const terrain = this.island.children.find(child => child.name === 'Terrain')
       if (terrain) model.add(terrain.clone())

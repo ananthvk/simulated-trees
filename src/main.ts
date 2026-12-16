@@ -4,7 +4,7 @@ import { architectures, bladeShapes, growthOf, random, species } from './plants'
 import type { Growth, Organ, Plant, RenderStyle } from './plants'
 import { defaultLighting, Stage, thumbnail } from './stage'
 import { ForestAudio } from './atmosphere'
-import { defaultForest, exploreEnvironment, readCollection, seed, studioEnvironment, uid, writeCollection } from './project'
+import { defaultForest, woodlandEnvironment, readCollection, seed, studioEnvironment, uid, writeCollection } from './project'
 import type { Mode, Placement, SavedPlant } from './project'
 
 const icons = import.meta.glob<string>('../node_modules/lucide-static/icons/{sprout,trees,leaf,bookmark,dices,sliders-horizontal,focus,rotate-3d,move,mouse,expand,grid-3x3,check,plus,x,undo-2,sun,trash-2,palette,mouse-pointer-2,shuffle,download,image,box,volume-2,volume-x,wind,folder,search,crosshair,flower-2,layers,copy,pencil,eye}.svg', { eager: true, query: '?raw', import: 'default' })
@@ -30,8 +30,9 @@ try {
   if (prior === 'realistic' || prior === 'ultra') style = prior
 } catch { /* The current session can still change the render style. */ }
 let lighting = { ...defaultLighting }
+let otherLighting = { ...defaultLighting, elevation: 30, azimuth: -43, tone: '#fff0ce' }
 let environment = clone(studioEnvironment)
-let otherEnvironment = clone(exploreEnvironment)
+let otherEnvironment = clone(woodlandEnvironment)
 let forest = { ...defaultForest }
 let snapshotPool: Plant[] | undefined
 let generated: SavedPlant[] = []
@@ -238,7 +239,7 @@ function renderLibrary() {
   }
   field.scrollTop = scroll
   byId('library-selection').hidden = mode !== 'forest' || !brush
-  byId('library-selection').innerHTML = mode === 'forest' && brush ? `<div class="selection-name">${icon('leaf')}<strong>${esc(brush.name)}</strong></div><div class="action-row"><button class="secondary" type="button" id="edit-brush">${icon('pencil')} Edit</button><button class="secondary" type="button" id="plant-brush">${icon('crosshair')} Place</button></div>` : ''
+  byId('library-selection').innerHTML = mode === 'forest' && brush ? `<div class="selection-name">${icon('leaf')}<strong>${esc(brush.name)}</strong></div><div class="action-row"><button class="secondary" type="button" id="save-brush">${icon('bookmark')} Save</button><button class="secondary" type="button" id="edit-brush">${icon('pencil')} Edit</button><button class="secondary" type="button" id="plant-brush">${icon('crosshair')} Place</button></div>` : ''
   queueThumbs()
 }
 
@@ -421,6 +422,9 @@ function switchMode(next: Mode) {
   const previous = environment
   environment = otherEnvironment
   otherEnvironment = previous
+  const previousLighting = lighting
+  lighting = otherLighting
+  otherLighting = previousLighting
   mode = next
   editor = mode === 'studio' ? 'form' : 'forest'
   library = mode === 'studio' ? 'presets' : forest.source === 'wild' ? 'generated' : forest.source
@@ -490,7 +494,7 @@ function loadForest(id: string) {
   forest = { ...defaultForest, ...entry.settings }
   placements = clone(entry.placements)
   snapshotPool = clone(entry.plants)
-  environment = { ...exploreEnvironment, ...entry.environment }
+  environment = { ...woodlandEnvironment, ...entry.environment }
   lighting = { ...defaultLighting, ...entry.lighting }
   style = entry.style
   excluded.clear()
@@ -608,7 +612,7 @@ async function download(format: 'png' | 'glb' | 'obj') {
   byId<HTMLDetailsElement>('export-menu').open = false
   if (busy || !stage) return
   if (nextFrame) { cancelAnimationFrame(nextFrame); draw() }
-  const name = (mode === 'studio' ? plant.name : 'woodland').toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  const name = (byId('scene-title').textContent ?? 'Verdant').toLowerCase().replace(/[^a-z0-9]+/g, '-')
   const id = mode === 'studio' ? plant.seed : forest.seed
   busy = true
   toast(`Preparing ${format.toUpperCase()}…`)
@@ -618,7 +622,9 @@ async function download(format: 'png' | 'glb' | 'obj') {
     const link = document.createElement('a')
     link.href = url
     link.download = `${name}-${id}-${style}.${format}`
+    document.body.append(link)
     link.click()
+    link.remove()
     setTimeout(() => URL.revokeObjectURL(url), 15000)
     toast(`${format.toUpperCase()} downloaded.`)
   } catch (error) {
@@ -679,7 +685,6 @@ document.addEventListener('click', event => {
   switch (el.id) {
     case 'add-color':
       plant.palette = [...(plant.palette ?? []), '#bb9564']
-      plant.growth ??= { ...growthOf(plant) }
       renderEditor(true); schedule()
       break
     case 'isolate-organ': isolated = !isolated; renderEditor(true); schedule(true); break
@@ -701,13 +706,14 @@ document.addEventListener('click', event => {
       library = 'generated'; filter = 'All'; sync()
       break
     case 'reset':
-      if (editor === 'scene') { lighting = { ...defaultLighting }; environment = clone(mode === 'studio' ? studioEnvironment : exploreEnvironment) }
+      if (editor === 'scene') { lighting = { ...defaultLighting }; environment = clone(mode === 'studio' ? studioEnvironment : woodlandEnvironment) }
       else if (mode === 'studio') { plant = clone(baseline); isolated = false }
       else { forest = { ...defaultForest }; snapshotPool = undefined; excluded.clear() }
       renderLibrary(); renderEditor(true); schedule(true)
       break
     case 'plant-brush': case 'place': case 'place-view': setPlacing(!placing); break
     case 'stop-place': setPlacing(false); break
+    case 'save-brush': if (brush) openSave({ kind: 'plant', plant: brush }, brush.name); break
     case 'edit-brush': if (brush) { const item = clone(brush); switchMode('studio'); installPlant(item) } break
     case 'frame': stage?.frame(); break
     case 'orbit': orbit = !orbit; stage?.setOrbit(orbit); el.setAttribute('aria-pressed', String(orbit)); break
@@ -758,7 +764,17 @@ host.addEventListener('pointermove', event => {
 })
 host.addEventListener('pointerleave', () => stage?.showPlacement(null))
 host.addEventListener('click', event => {
-  if (!placing || !brush || Math.hypot(pointerStart[0] - event.clientX, pointerStart[1] - event.clientY) > 6) return
+  if (mode !== 'forest' || Math.hypot(pointerStart[0] - event.clientX, pointerStart[1] - event.clientY) > 6) return
+  if (!placing) {
+    const specimen = stage?.pickPlant(event.clientX, event.clientY, activePool())
+    if (specimen) {
+      brush = clone(specimen)
+      selected = libraryRows().find(item => item.plant.seed === specimen.seed && item.plant.name === specimen.name)?.id ?? ''
+      renderLibrary()
+    }
+    return
+  }
+  if (!brush) return
   const point = stage?.groundPoint(event.clientX, event.clientY)
   if (!point) { toast('Aim at the ground to place a specimen.'); return }
   placements = [...placements, { id: uid(), x: point.x, z: point.z, angle: random(seed())() * 6.283, plant: clone(brush) }]

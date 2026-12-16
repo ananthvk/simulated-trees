@@ -7,7 +7,7 @@ export const category = (plant: Plant) => {
   const form = growthOf(plant).architecture
   if (treeForms.includes(form)) return 'Trees'
   if (form === 'Fungus') return 'Fungi'
-  if (form === 'Vine') return 'Vines'
+  if (form === 'Vine' || form === 'Creeper') return 'Vines'
   return 'Plants'
 }
 type Entry = [name: string, latin: string, architecture: Architecture, height: number, spread: number, branches: number, stem: number, leaf: string, bark: string, growth?: Partial<Growth>]
@@ -31,8 +31,11 @@ const entries: Entry[] = [
   ['Scarlet Poppy', 'Papaver rhoeas', 'Herb', .69, .46, 8, .013, '#6f8846', '#637e44', { flowers: 27, petals: 5, bloom: '#d45342', bloomSize: .095, leafSize: .12 }],
   ['English Ivy', 'Hedera helix', 'Vine', 2.8, 1.25, 9, .027, '#597b4d', '#786047', { curl: 1.10, leafSize: .19, leafWidth: 1.08, tiers: 10 }],
   ['Wisteria', 'Wisteria sinensis', 'Vine', 3.75, 2.4, 9, .058, '#729951', '#765846', { curl: .80, flowers: 52, bloom: '#a582c0', bloomSize: .086, tiers: 9 }],
+  ['Creeping Thyme', 'Thymus serpyllum', 'Creeper', .13, .78, 19, .008, '#65804d', '#7d7764', { curl: .88, flowers: 26, bloom: '#ad739e', bloomSize: .019, leafSize: .032, tiers: 9 }],
+  ['Virginia Creeper', 'Parthenocissus quinquefolia', 'Creeper', .32, 2.7, 13, .023, '#996644', '#68503e', { curl: 1.2, leafSize: .22, leafWidth: .96, fruit: 20, fruitSize: .025, fruitColor: '#656685', tiers: 9 }],
   ['Blue Agave', 'Agave tequilana', 'Succulent', 1.21, 1.55, 15, .063, '#739f99', '#71856d', { leafSize: .30, leafWidth: .63, taper: .85, tiers: 5 }],
   ['Aloe', 'Aloe vera', 'Succulent', .57, .73, 12, .034, '#72944d', '#778254', { leafSize: .21, leafWidth: .59, tiers: 4, curl: .20 }],
+  ['Prickly Pear', 'Opuntia ficus-indica', 'Succulent', 1.45, 1.54, 8, .095, '#819457', '#758453', { leafSize: .32, leafWidth: 1.36, tiers: 5, curl: .23, flowers: 31, petals: 11, bloom: '#eab14a', bloomSize: .13, fruit: 21, fruitColor: '#a75770', fruitSize: .09 }],
   ['Fly Agaric', 'Amanita muscaria', 'Fungus', .29, .47, 5, .029, '#bc3c2e', '#e3d6b8', { leafSize: .077, taper: .54, flowers: 35, bloom: '#efe5ce', bloomSize: .009, roots: 0 }],
   ['Ink Cap', 'Coprinus comatus', 'Fungus', .32, .32, 6, .018, '#cfbea0', '#e5d8be', { leafSize: .041, taper: .99, roots: 0 }],
   ['Chanterelle', 'Cantharellus cibarius', 'Fungus', .15, .30, 8, .018, '#dc9c47', '#e8ae5b', { leafSize: .053, taper: .04, roots: 0 }],
@@ -60,7 +63,7 @@ export function wildPlant(seed: number, type: 'tree' | 'plant'): Plant {
   const tree = type === 'tree'
   const fungus = architecture === 'Fungus'
   const min = tree ? 3.3 : fungus ? .12 : .26
-  const max = tree ? 25 : fungus ? .54 : architecture === 'Vine' ? 4.5 : 2.2
+  const max = tree ? 25 : fungus ? .54 : architecture === 'Vine' ? 4.5 : architecture === 'Creeper' ? .8 : 2.2
   const range = (a: number, b: number) => a + rng() * (b - a)
   const height = range(min, max)
   const spread = height * (tree ? range(.26, 1.08) : range(.38, 1.37))
