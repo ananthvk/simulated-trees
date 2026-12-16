@@ -62,15 +62,12 @@ const thumbs = new Map<string, string>()
 
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
 <header class="topbar">
-  <a class="brand" href="./" aria-label="Verdant home"><span class="brand-mark">${icon('sprout')}</span><strong>Verdant<span class="brand-period">.</span></strong></a>
+  <a class="brand" href="./" aria-label="Verdant home"><span class="brand-mark">${icon('sprout')}</span><strong>Verdant</strong></a>
   <div class="top-switches">
     <nav class="modes" aria-label="Workspace">
       <button type="button" data-mode="studio" aria-pressed="true">${icon('sprout')}<span>Plant Studio</span></button>
       <button type="button" data-mode="forest" aria-pressed="false">${icon('trees')}<span>Forest</span></button>
     </nav>
-    <div class="render-switch" role="group" aria-label="Render style">
-      <button type="button" data-style="poly">Low Poly</button><button type="button" data-style="realistic">Realistic</button><button type="button" data-style="ultra">Ultra</button>
-    </div>
   </div>
   <div class="top-actions">
     <details class="export-menu" id="export-menu">
@@ -93,21 +90,28 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     <div id="library-selection" class="library-note" hidden></div>
   </aside>
   <section class="viewport" id="viewport" aria-label="3D viewport">
-    <div id="render-host"></div>
-    <div class="viewport-heading"><h1 id="scene-title">English Oak</h1><p id="scene-subtitle"></p></div>
-    <div class="viewport-actions">
-      ${iconButton('Sound', 'audio', 'volume-x', false)}
-      ${iconButton('Scene animation', 'motion', 'wind', motion)}
-      ${iconButton('Foliage', 'foliage', 'leaf', true)}
-      ${iconButton('Guides', 'guides', 'grid-3x3', true)}
-      ${iconButton('Fullscreen', 'fullscreen', 'expand')}
+    <div class="viewport-header">
+      <div class="viewport-heading"><h1 id="scene-title">English Oak</h1><p id="scene-subtitle"></p></div>
+      <div class="viewport-actions">
+        ${iconButton('Sound', 'audio', 'volume-x', false)}
+        ${iconButton('Scene animation', 'motion', 'wind', motion)}
+        ${iconButton('Foliage', 'foliage', 'leaf', true)}
+        ${iconButton('Guides', 'guides', 'grid-3x3', true)}
+        ${iconButton('Fullscreen', 'fullscreen', 'expand')}
+      </div>
     </div>
-    <div id="webgl-error" hidden>Enable WebGL 2 to view the scene.</div>
-    <div class="viewport-bottom">
+    <div class="viewport-canvas">
+      <div id="render-host"></div>
+      <div id="webgl-error" hidden>Enable WebGL 2 to view the scene.</div>
       <div class="orientation" aria-hidden="true"><span class="axis-y">Y</span><span class="axis-z">Z</span><span class="axis-x">X</span><i></i><i></i><i></i><b></b></div>
-      <div class="scene-tools">${iconButton('Place selected plant', 'place-view', 'crosshair', false)}${iconButton('Auto-orbit', 'orbit', 'rotate-3d', false)}${iconButton('Frame scene', 'frame', 'focus')}</div>
+      <div class="viewport-strip" id="placement-hint" hidden role="status">Click the terrain to plant <span></span><button type="button" id="stop-place" aria-label="Stop placing">${icon('x')}</button></div>
     </div>
-    <div class="viewport-strip" id="placement-hint" hidden role="status">Click the terrain to plant <span></span><button type="button" id="stop-place" aria-label="Stop placing">${icon('x')}</button></div>
+    <div class="viewport-bottom">
+      <div class="render-switch" role="group" aria-label="Render style">
+        <button type="button" data-style="poly">Low Poly</button><button type="button" data-style="realistic">Realistic</button><button type="button" data-style="ultra">Ultra</button>
+      </div>
+      <div class="scene-tools" role="group" aria-label="Camera controls">${iconButton('Place selected plant', 'place-view', 'crosshair', false)}${iconButton('Auto-orbit', 'orbit', 'rotate-3d', false)}${iconButton('Frame scene', 'frame', 'focus')}</div>
+    </div>
   </section>
   <aside class="settings panel" aria-labelledby="settings-title">
     <div class="panel-heading"><h2 id="settings-title">Plant</h2></div>
@@ -193,13 +197,15 @@ function queueThumbs() {
     const entry = presetRows.find(item => item.id === target.dataset.thumb)
     if (entry) {
       try {
-        const src = thumbnail(entry.plant, '#292723')
+        const src = thumbnail(entry.plant)
         thumbs.set(entry.id, src)
         const image = new Image()
         image.src = src
         image.alt = ''
         target.replaceChildren(image)
-      } catch { /* The color swatch remains usable if a preview cannot render. */ }
+      } catch {
+        thumbs.set(entry.id, '')
+      }
     }
     if (target.isConnected) queueThumbs()
   }, 55)
@@ -222,7 +228,7 @@ function renderLibrary() {
   } else {
     const rows = libraryRows().filter(item => (filter === 'All' || category(item.plant) === filter) && item.plant.name.toLowerCase().includes(query))
     field.innerHTML = `<div class="filters">${['All', 'Trees', 'Plants', 'Vines', 'Fungi'].map(value => `<button type="button" data-filter="${value}" aria-pressed="${value === filter}">${value}</button>`).join('')}</div>
-      ${rows.length ? `<div class="plant-list">${rows.map(item => {
+      ${rows.length ? `<div class="plant-list ${mode === 'studio' && library === 'presets' ? 'specimen-gallery' : ''}">${rows.map(item => {
         const specimen = item.plant
         const id = esc(item.id)
         const art = thumbs.get(item.id)
@@ -247,8 +253,9 @@ function fieldset(id: string, name: string, body: string, open = true) {
   return `<details class="control-section" data-section="${id}" ${open ? 'open' : ''}><summary class="section-title">${name}</summary><div class="section-body">${body}</div></details>`
 }
 function slider(key: string, name: string, value: number, min: number, max: number, step: number, unit = '', decimals = 0) {
-  return `<label class="slider-row" for="control-${key}"><span class="slider-heading"><span>${name}</span><output id="value-${key}" for="control-${key}">${value.toFixed(decimals)}${unit}</output></span>
-    <input id="control-${key}" data-key="${key}" data-unit="${unit}" data-decimals="${decimals}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" style="--progress:${(value - min) / (max - min) * 100}%"></label>`
+  return `<div class="slider-row"><label for="control-${key}">${name}</label>
+    <div class="slider-value"><input id="value-${key}" data-range="${key}" type="number" inputmode="decimal" min="${min}" max="${max}" step="any" value="${value.toFixed(decimals)}" aria-label="${name} value"><span>${unit.trim()}</span></div>
+    <input id="control-${key}" data-key="${key}" data-decimals="${decimals}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" style="--progress:${(value - min) / (max - min) * 100}%"></div>`
 }
 function select(key: string, title: string, value: string, options: (string | [string, string])[]) {
   return `<label class="form-row"><span>${title}</span><select data-key="${key}" aria-label="${title}">${options.map(option => {
@@ -535,7 +542,7 @@ function editInput(input: HTMLInputElement | HTMLSelectElement) {
   const value = range ? Number(input.value) : input instanceof HTMLInputElement && input.type === 'checkbox' ? input.checked : input.value
   if (range) {
     input.style.setProperty('--progress', `${(Number(value) - Number(input.min)) / (Number(input.max) - Number(input.min)) * 100}%`)
-    byId(`value-${key}`).textContent = Number(value).toFixed(Number(input.dataset.decimals)) + input.dataset.unit
+    byId<HTMLInputElement>(`value-${key}`).value = Number(value).toFixed(Number(input.dataset.decimals))
   }
   if (group === 'light') {
     Object.assign(lighting, { [prop]: value })
@@ -564,7 +571,7 @@ function editInput(input: HTMLInputElement | HTMLSelectElement) {
       const control = byId<HTMLInputElement>(`control-forest.${other}`)
       control.value = String(forest[other])
       control.style.setProperty('--progress', `${forest[other]}%`)
-      byId(`value-forest.${other}`).textContent = `${forest[other]}%`
+      byId<HTMLInputElement>(`value-forest.${other}`).value = String(forest[other])
       byId('understory-ratio').textContent = `Understory ${100 - forest.canopy - forest.fungi}%`
     }
     if (['source', 'canopy', 'fungi', 'count'].includes(prop)) snapshotPool = undefined
@@ -593,6 +600,13 @@ byId('editor').addEventListener('input', event => {
 })
 byId('editor').addEventListener('change', event => {
   const input = event.target as HTMLInputElement | HTMLSelectElement
+  if (input instanceof HTMLInputElement && input.dataset.range) {
+    const control = byId<HTMLInputElement>(`control-${input.dataset.range}`)
+    if (Number.isFinite(input.valueAsNumber)) control.valueAsNumber = input.valueAsNumber
+    control.dispatchEvent(new Event('input', { bubbles: true }))
+    control.dispatchEvent(new Event('change', { bubbles: true }))
+    return
+  }
   if (input.type === 'range') {
     if (input.dataset.key?.startsWith('forest.')) {
       if (library === 'generated') renderLibrary()

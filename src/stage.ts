@@ -477,11 +477,11 @@ export class Stage {
 
 let thumbnailRenderer: T.WebGLRenderer | undefined
 
-export function thumbnail(plant: Plant, backdrop: string) {
+export function thumbnail(plant: Plant) {
   thumbnailRenderer ??= new T.WebGLRenderer({ alpha: true, antialias: true })
   const renderer = thumbnailRenderer
-  renderer.setSize(242, 170)
-  renderer.setClearColor(new T.Color(backdrop), 1)
+  renderer.setSize(216, 192)
+  renderer.setClearColor(0x000000, 0)
   renderer.toneMapping = T.ACESFilmicToneMapping
   renderer.toneMappingExposure = 1.23
   const scene = new T.Scene()
@@ -494,7 +494,7 @@ export function thumbnail(plant: Plant, backdrop: string) {
   const center = box.getCenter(new T.Vector3())
   const size = box.getSize(new T.Vector3())
   const view = Math.max(size.y * 1.14, Math.max(size.x, size.z) * .92)
-  const aspect = 242 / 170
+  const aspect = 216 / 192
   const camera = new T.OrthographicCamera(-view / 2 * aspect, view / 2 * aspect, view / 2, -view / 2, .01, 100)
   camera.position.copy(center).add(new T.Vector3(6, 2.8, 12))
   camera.lookAt(center)
