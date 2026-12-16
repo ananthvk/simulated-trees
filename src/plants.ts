@@ -16,6 +16,39 @@ export interface Organ {
   width: number
   quantity: number
   curl: number
+  /** When set, this organ only attaches to the branch/stem with this index. */
+  branch?: number
+}
+
+/** Bend applied to one branch: the curve is offset by this × t², so the tip moves by exactly this vector. */
+export type BranchOffset = [number, number, number]
+
+export interface BranchRecord {
+  id: string
+  index: number
+  kind: 'Trunk' | 'Branch' | 'Stem' | 'Frond' | 'Mushroom' | 'Arm'
+  label: string
+  parent: string
+  depth: number
+  base: [number, number, number]
+  tip: [number, number, number]
+  naturalTip: [number, number, number]
+  points: [number, number, number][]
+  radius: number
+  length: number
+  angleDeg: number
+  offset: BranchOffset
+  /** Vertex range [start, end) this branch emitted in the merged geometry. */
+  vertexStart: number
+  vertexEnd: number
+  /** Fraction of total vertices emitted before this branch (growth order). */
+  born: number
+}
+
+export interface PlantDetail {
+  geometry: T.BufferGeometry
+  branches: BranchRecord[]
+  totalVertices: number
 }
 export interface Growth {
   architecture: Architecture
@@ -48,6 +81,14 @@ export interface Plant {
   growth?: Growth
   organs?: Organ[]
   palette?: string[]
+  /** Per-branch tip bends, keyed by BranchRecord.id. Absent = natural curve. */
+  branchMods?: Record<string, BranchOffset>
+}
+
+const tuple = (p: T.Vector3): BranchOffset => [p.x, p.y, p.z]
+function modOffset(plant: Plant, id: string): T.Vector3 {
+  const mod = plant.branchMods?.[id]
+  return mod ? v(mod[0], mod[1], mod[2]) : v(0, 0, 0)
 }
 
 export const species: Record<Form, { latin: string; type: string }> = {
@@ -102,9 +143,13 @@ const leafShape = [
   v(0, 0, 0), v(0, .48, .22), v(.42, .30, .08),
 ]
 
+type BranchSeed = Omit<BranchRecord, 'vertexStart' | 'vertexEnd' | 'born' | 'naturalTip'> & { naturalTip?: [number, number, number] }
+
 class MeshData {
   positions: number[] = []
   colors: number[] = []
+  records: BranchRecord[] = []
+  private current: BranchRecord | undefined
   private smooth: { offset: number; a: T.Vector3; b: T.Vector3; c: T.Vector3 }[] = []
   readonly realistic: boolean
   readonly ultra: boolean
@@ -112,6 +157,32 @@ class MeshData {
   constructor(style: RenderStyle) {
     this.realistic = style !== 'poly'
     this.ultra = style === 'ultra'
+  }
+
+  /** Start attributing emitted triangles to a branch record (consumes no RNG). */
+  beginBranch(seed: BranchSeed) {
+    this.endBranch()
+    const record: BranchRecord = {
+      ...seed,
+      naturalTip: seed.naturalTip ?? seed.tip,
+      vertexStart: this.positions.length / 3,
+      vertexEnd: this.positions.length / 3,
+      born: 0,
+    }
+    this.records.push(record)
+    this.current = record
+  }
+
+  endBranch() {
+    if (this.current) this.current.vertexEnd = this.positions.length / 3
+    this.current = undefined
+  }
+
+  finishRecords() {
+    this.endBranch()
+    const total = this.positions.length / 3
+    for (const record of this.records) record.born = total ? record.vertexStart / total : 0
+    return total
   }
 
   triangle(a: T.Vector3, b: T.Vector3, c: T.Vector3, color: T.Color, normals?: [T.Vector3, T.Vector3, T.Vector3]) {
@@ -316,7 +387,15 @@ function tree(p: Plant, mesh: MeshData, rng: () => number, detail: number, leafy
     }
   }
   const trunkTop = pine ? .99 : .93
-  mesh.tube(Array.from({ length: 15 }, (_, i) => stem(i * trunkTop / 14)), p.trunk * .62, .014, wood, rng, 12)
+  const trunkPoints = Array.from({ length: 15 }, (_, i) => stem(i * trunkTop / 14))
+  mesh.beginBranch({
+    id: 'trunk', index: -1, kind: 'Trunk', label: 'Trunk', parent: 'Ground', depth: 0,
+    base: tuple(trunkPoints[0]), tip: tuple(trunkPoints[trunkPoints.length - 1]),
+    points: trunkPoints.map(tuple), radius: p.trunk * .62,
+    length: trunkPoints[trunkPoints.length - 1].y, angleDeg: 0, offset: [0, 0, 0],
+  })
+  mesh.tube(trunkPoints, p.trunk * .62, .014, wood, rng, 12)
+  mesh.endBranch()
   for (let i = 0; i < 7; i++) {
     const angle = i * tau / 7 + rng() * .43
     const reach = p.trunk * (1.2 + rng() * 1.15)
@@ -335,16 +414,25 @@ function tree(p: Plant, mesh: MeshData, rng: () => number, detail: number, leafy
         const side = v(-radial.z, 0, radial.x)
         const base = stem(.25 + t * .66 + (rng() - .5) * .025)
         const reach = w * (.47 - t * .39) * (.84 + rng() * .30)
-        const elbow = base.clone().addScaledVector(radial, reach * .56).add(v(0, -.07 * reach, 0))
-        const tip = base.clone().addScaledVector(radial, reach).add(v(0, .20 * reach, 0))
+        const armId = `arm-${i}-${j}`
+        const bend = modOffset(p, armId)
+        const elbow = base.clone().addScaledVector(radial, reach * .56).add(v(0, -.07 * reach, 0)).addScaledVector(bend, .25)
+        const tip = base.clone().addScaledVector(radial, reach).add(v(0, .20 * reach, 0)).add(bend)
         const needleRadius = Math.max(w * .055, reach * .30)
+        mesh.beginBranch({
+          id: armId, index: i * 10 + j, kind: 'Arm', label: `Tier ${i + 1} arm ${j + 1}`, parent: 'Trunk', depth: 1,
+          base: tuple(base), tip: tuple(tip), points: [base, elbow, tip].map(tuple),
+          radius: p.trunk * .20 * (1 - t * .79), length: reach,
+          angleDeg: T.MathUtils.radToDeg(Math.atan2(radial.z, radial.x)), offset: tuple(bend),
+        })
         mesh.tube([base, elbow, tip], p.trunk * .20 * (1 - t * .79), .004, wood, rng, 6)
         for (let k = 0; k < 3; k++) {
-          const offset = (k - 1) * reach * .24
+          const sideOffset = (k - 1) * reach * .24
           const needle = elbow.clone().lerp(tip, k === 1 ? .96 : .29)
-            .addScaledVector(side, offset).add(v(0, needleRadius * .29, 0))
+            .addScaledVector(side, sideOffset).add(v(0, needleRadius * .29, 0))
           foliage(needle, needleRadius * (.90 + rng() * .25), .53)
         }
+        mesh.endBranch()
       }
     }
     foliage(stem(.985), w * .11, 1.16)
@@ -359,10 +447,17 @@ function tree(p: Plant, mesh: MeshData, rng: () => number, detail: number, leafy
     const start = stem(crownStart + t * (.80 - crownStart))
     const reach = w * (.45 - t * crownTaper) * (.83 + rng() * .27)
     const lift = h * (boughLift - t * boughLift * .5625) * (.80 + rng() * .38)
+    const bend = modOffset(p, `branch-${i}`)
     const at = (f: number) => start.clone().addScaledVector(radial, reach * f)
-      .addScaledVector(lateral, Math.sin(f * 3.7) * reach * .16).add(v(0, lift * (f ** .79), 0))
+      .addScaledVector(lateral, Math.sin(f * 3.7) * reach * .16).add(v(0, lift * (f ** .79), 0)).addScaledVector(bend, f * f)
     const radius = p.trunk * .36 * (1 - t * .67)
-    mesh.tube(Array.from({ length: 6 }, (_, j) => at(j / 5)), radius, .010, wood, rng)
+    const boughPoints = Array.from({ length: 6 }, (_, j) => at(j / 5))
+    mesh.beginBranch({
+      id: `branch-${i}`, index: i, kind: 'Branch', label: `Branch ${i + 1}`, parent: 'Trunk', depth: 1,
+      base: tuple(start), tip: tuple(at(1)), points: boughPoints.map(tuple), radius,
+      length: reach, angleDeg: T.MathUtils.radToDeg(Math.atan2(radial.z, radial.x)), offset: tuple(bend),
+    })
+    mesh.tube(boughPoints, radius, .010, wood, rng)
     const offshoots = 6
     for (let j = 0; j < offshoots; j++) {
       const f = .31 + j * (.69 / (offshoots - 1))
@@ -382,6 +477,7 @@ function tree(p: Plant, mesh: MeshData, rng: () => number, detail: number, leafy
         foliage(bud, size * .72, crownBulge)
       }
     }
+    mesh.endBranch()
   }
   foliage(stem(.90), w * .16, .90)
 }
@@ -399,9 +495,16 @@ function understory(p: Plant, mesh: MeshData, rng: () => number, leafy: boolean)
     const side = v(-radial.z, 0, radial.x)
     const rise = h * (.48 + rng() * .52)
     const reach = w * (.13 + rng() * .37)
-    const out = (t: number) => radial.clone().multiplyScalar(reach * t ** 1.55).setY(rise * (p.form === 'fern' ? Math.sin(t * 2.05) : t))
+    const bend = modOffset(p, `stem-${i}`)
+    const out = (t: number) => radial.clone().multiplyScalar(reach * t ** 1.55).setY(rise * (p.form === 'fern' ? Math.sin(t * 2.05) : t)).addScaledVector(bend, t * t)
     const tint = palette[i % palette.length].clone().offsetHSL((rng() - .5) * .13, (rng() - .5) * .18, (rng() - .5) * .21)
     const points = Array.from({ length: 10 }, (_, j) => out(j / 9))
+    mesh.beginBranch({
+      id: `stem-${i}`, index: i, kind: 'Stem', label: `Stem ${i + 1}`, parent: 'Ground', depth: 1,
+      base: tuple(points[0]), tip: tuple(points[points.length - 1]), points: points.map(tuple),
+      radius: p.trunk * .16, length: Math.hypot(reach, rise),
+      angleDeg: T.MathUtils.radToDeg(Math.atan2(radial.z, radial.x)), offset: tuple(bend),
+    })
     if (p.form === 'grass') {
       for (let j = 0; leafy && j < points.length - 1; j++) {
         const width = p.trunk * .47 * (1 - j / 9)
@@ -436,7 +539,7 @@ function understory(p: Plant, mesh: MeshData, rng: () => number, leafy: boolean)
       }
       if (p.form === 'daisy') {
         const blossom = random(Math.floor(rng() * 4294967296))
-        if (!leafy) continue
+        if (!leafy) { mesh.endBranch(); continue }
         const tip = out(1)
         const radius = h * (.08 + .065 * blossom())
         const petals = Math.round(7 + p.density * .115)
@@ -448,6 +551,7 @@ function understory(p: Plant, mesh: MeshData, rng: () => number, leafy: boolean)
         mesh.poly(tip.clone().add(v(0, radius * .07, 0)), v(radius * .44, radius * .26, radius * .44), new T.Color('#e7a634'), blossom, stone)
       }
     }
+    mesh.endBranch()
   }
 }
 
@@ -500,9 +604,10 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
     }
     mesh.poly(at.clone().add(v(0, size * .14, 0)), v(size * .27, size * .21, size * .27), new T.Color('#d5a45c'), r)
   }
-  const organs = (at: T.Vector3, r: () => number, location: Organ['location'], forceBloom = false) => {
+  const organs = (at: T.Vector3, r: () => number, location: Organ['location'], forceBloom = false, branchIndex?: number) => {
     if (p.organs?.length) {
       for (const organ of p.organs) {
+        if (organ.branch !== undefined && organ.branch !== branchIndex) continue
         if (organ.location === location) attachOrgan(mesh, organ, at, v(at.x, .78, at.z).normalize(), r, detail)
       }
     }
@@ -512,7 +617,7 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
       mesh.poly(at.clone().add(v(0, -s * .28, 0)), v(s * .80, s, s * .82), fruit, r)
     }
   }
-  const cluster = (center: T.Vector3, radius: number, seed: number) => {
+  const cluster = (center: T.Vector3, radius: number, seed: number, branchIndex?: number) => {
     if (!leafy) return
     const r = random(seed)
     const n = Math.max(2, Math.round((12 + p.density * (mesh.ultra ? .68 : mesh.realistic ? 1.05 : .57)) * detail))
@@ -529,10 +634,18 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
         mesh.poly(at, v(length * g.leafWidth, length * .38, length * .68), shade, r)
       }
     }
-    organs(center, r, 'Tips')
+    organs(center, r, 'Tips', false, branchIndex)
   }
   if (tall) {
-    mesh.tube(Array.from({ length: 15 }, (_, j) => base(j / 15)), p.trunk * .56, p.trunk * (architecture === 'Palm' ? .29 : .035), wood, rng, 10)
+    const trunkPoints = Array.from({ length: 15 }, (_, j) => base(j / 15))
+    mesh.beginBranch({
+      id: 'trunk', index: -1, kind: 'Trunk', label: 'Trunk', parent: 'Ground', depth: 0,
+      base: tuple(trunkPoints[0]), tip: tuple(trunkPoints[trunkPoints.length - 1]),
+      points: trunkPoints.map(tuple), radius: p.trunk * .56,
+      length: trunkPoints[trunkPoints.length - 1].y, angleDeg: 0, offset: [0, 0, 0],
+    })
+    mesh.tube(trunkPoints, p.trunk * .56, p.trunk * (architecture === 'Palm' ? .29 : .035), wood, rng, 10)
+    mesh.endBranch()
   }
   for (let i = 0; i < g.roots; i++) {
     const a = i * golden + phase
@@ -557,9 +670,16 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
     const rise = h * (.48 + r() * .48)
     if (architecture === 'Fungus') {
       const at = radial.clone().multiplyScalar(reach * (i ? .83 : .07))
-      const tip = at.clone().add(v(r() * g.lean * h, rise, 0))
+      const bend = modOffset(p, `branch-${i}`)
+      const tip = at.clone().add(v(r() * g.lean * h, rise, 0)).add(bend)
       const cap = Math.min(w * .31, g.leafSize * (1.15 + r() * .65))
-      mesh.tube([at, at.clone().lerp(tip, .48).addScaledVector(side, h * g.curl * .07), tip], p.trunk * .45, p.trunk * .28, wood, r, 8)
+      const stalkPoints = [at, at.clone().lerp(tip, .48).addScaledVector(side, h * g.curl * .07), tip]
+      mesh.beginBranch({
+        id: `branch-${i}`, index: i, kind: 'Mushroom', label: `Mushroom ${i + 1}`, parent: 'Ground', depth: 1,
+        base: tuple(at), tip: tuple(tip), points: stalkPoints.map(tuple), radius: p.trunk * .45,
+        length: rise, angleDeg: T.MathUtils.radToDeg(Math.atan2(radial.z, radial.x)), offset: tuple(bend),
+      })
+      mesh.tube(stalkPoints, p.trunk * .45, p.trunk * .28, wood, r, 8)
       if (leafy) {
         const rim = Array.from({ length: 24 }, (_, j) => {
           const theta = j * tau / 24
@@ -577,26 +697,36 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
           mesh.triangle(tip, rim[j], rim[k], wood.clone().multiplyScalar(j % 2 ? .76 : 1.06))
           if (r() * 100 < g.flowers) mesh.poly(inner[j].clone().lerp(rim[j], r()), v(cap * .07, cap * .03, cap * .08), bloom, r)
         }
-        organs(peak, r, 'Tips')
+        organs(peak, r, 'Tips', false, i)
       }
+      mesh.endBranch()
       continue
     }
     if (tall && architecture !== 'Palm') {
       const start = base(.23 + f * .66)
       const length = reach * (1 - f * g.taper * .9)
+      const bend = modOffset(p, `branch-${i}`)
       const at = (t: number) => start.clone().addScaledVector(radial, length * t).addScaledVector(side, Math.sin(t * 4) * length * g.curl * .36)
-        .add(v(0, (architecture === 'Conifer' ? .075 : .30) * h * t * (1 - f * .60), 0))
-      mesh.tube(Array.from({ length: 6 }, (_, j) => at(j / 5)), p.trunk * (.24 - f * .15), .003, wood, r, 6)
+        .add(v(0, (architecture === 'Conifer' ? .075 : .30) * h * t * (1 - f * .60), 0)).addScaledVector(bend, t * t)
+      const branchPoints = Array.from({ length: 6 }, (_, j) => at(j / 5))
+      mesh.beginBranch({
+        id: `branch-${i}`, index: i, kind: 'Branch', label: `Branch ${i + 1}`, parent: 'Trunk', depth: 1,
+        base: tuple(start), tip: tuple(at(1)), points: branchPoints.map(tuple),
+        radius: p.trunk * (.24 - f * .15), length,
+        angleDeg: T.MathUtils.radToDeg(Math.atan2(radial.z, radial.x)), offset: tuple(bend),
+      })
+      mesh.tube(branchPoints, p.trunk * (.24 - f * .15), .003, wood, r, 6)
       for (let j = 0; j < g.tiers; j++) {
         const t = .33 + j / Math.max(1, g.tiers - 1) * .67
         const from = at(t)
         const tip = from.clone().addScaledVector(side, (j % 2 ? 1 : -1) * length * (.16 + r() * .35))
           .addScaledVector(radial, length * .13).add(v(0, h * r() * .085, 0))
         mesh.tube([from, from.clone().lerp(tip, .54), tip], p.trunk * .065 * (1 - t * .49), .002, wood, r, 4)
-        if (leafy) organs(from.clone().lerp(tip, .46), random(p.seed ^ (i << 12) ^ j), 'Sides')
+        if (leafy) organs(from.clone().lerp(tip, .46), random(p.seed ^ (i << 12) ^ j), 'Sides', false, i)
         cluster(tip, Math.min(w * .18, (architecture === 'Conifer' ? length * .28 : reach * .43) * (.72 + r() * .60)),
-          Math.floor(r() * 4294967296))
+          Math.floor(r() * 4294967296), i)
       }
+      mesh.endBranch()
       continue
     }
     const palm = architecture === 'Palm'
@@ -606,22 +736,31 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
     const grass = architecture === 'Grass'
     const succulent = architecture === 'Succulent'
     const root = palm ? base(.93) : radial.clone().multiplyScalar(reach * .12)
+    const bend = modOffset(p, `branch-${i}`)
     const at = (t: number) => {
+      const dragged = (p2: T.Vector3) => p2.addScaledVector(bend, t * t)
       if (creeper) {
         const direction = a + Math.sin(t * Math.PI * 1.4) * g.curl
-        return v(Math.cos(direction) * reach * t, rise * (Math.sin(t * Math.PI * 2.7) ** 2 * .55 + .10 * t), Math.sin(direction) * reach * t)
+        return dragged(v(Math.cos(direction) * reach * t, rise * (Math.sin(t * Math.PI * 2.7) ** 2 * .55 + .10 * t), Math.sin(direction) * reach * t))
       }
       if (vine) {
         const twist = a + t * tau * (.40 + g.curl * 1.45)
         const radius = w * (.10 + t * .34)
-        return v(Math.cos(twist) * radius, rise * t, Math.sin(twist) * radius)
+        return dragged(v(Math.cos(twist) * radius, rise * t, Math.sin(twist) * radius))
       }
       const y = palm ? h * .19 * Math.sin(t * 3.7) : (fern || grass || succulent ? rise * Math.sin(t * (1.40 + .92 * g.curl)) : rise * t)
-      return root.clone().addScaledVector(radial, reach * t ** (1.26 + g.taper)).addScaledVector(side, Math.sin(t * 4.8) * reach * g.curl * .18).add(v(0, y, 0))
+      return dragged(root.clone().addScaledVector(radial, reach * t ** (1.26 + g.taper)).addScaledVector(side, Math.sin(t * 4.8) * reach * g.curl * .18).add(v(0, y, 0)))
     }
     const points = Array.from({ length: 13 }, (_, j) => at(j / 12))
+    mesh.beginBranch({
+      id: `branch-${i}`, index: i, kind: palm ? 'Frond' : 'Stem', label: palm ? `Frond ${i + 1}` : `Stem ${i + 1}`,
+      parent: palm ? 'Trunk' : 'Ground', depth: 1,
+      base: tuple(points[0]), tip: tuple(points[points.length - 1]), points: points.map(tuple),
+      radius: p.trunk * (palm ? .15 : .32), length: Math.hypot(reach, rise),
+      angleDeg: T.MathUtils.radToDeg(Math.atan2(radial.z, radial.x)), offset: tuple(bend),
+    })
     mesh.tube(points, p.trunk * (palm ? .15 : .32), .002, wood, r, palm ? 5 : 6)
-    if (!leafy) continue
+    if (!leafy) { mesh.endBranch(); continue }
     const leaves = Math.max(1, Math.round(g.tiers * (1 + p.density * .023) * Math.max(.43, detail)))
     for (let j = 0; j < leaves; j++) {
       const t = .20 + j / Math.max(1, leaves - 1) * .79
@@ -637,19 +776,25 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
           mesh.leaf(where, direction, size, size * g.leafWidth, tint, sign * 1.35)
         }
       }
-      if (j % 3 === 0) organs(where, r, 'Sides')
+      if (j % 3 === 0) organs(where, r, 'Sides', false, i)
     }
-    organs(at(1), r, 'Tips', architecture === 'Herb')
+    organs(at(1), r, 'Tips', architecture === 'Herb', i)
+    mesh.endBranch()
   }
 }
 
-export function generatePlant(plant: Plant, detail = 1, leafy = true, style: RenderStyle = 'poly') {
+export function generatePlantDetailed(plant: Plant, detail = 1, leafy = true, style: RenderStyle = 'poly'): PlantDetail {
   const data = new MeshData(style)
   const rng = random(plant.seed)
   if (plant.growth || plant.organs?.length) composite(plant, data, detail, leafy)
   else if (species[plant.form].type === 'Tree') tree(plant, data, rng, detail, leafy)
   else understory(plant, data, rng, leafy)
-  return data.geometry()
+  const totalVertices = data.finishRecords()
+  return { geometry: data.geometry(), branches: data.records, totalVertices }
+}
+
+export function generatePlant(plant: Plant, detail = 1, leafy = true, style: RenderStyle = 'poly') {
+  return generatePlantDetailed(plant, detail, leafy, style).geometry
 }
 
 export function terrainHeight(x: number, z: number, radius: number) {

@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { generateOrgan, generatePlant, generateTerrain, terrainHeight } from './plants'
-import type { Organ, Plant, RenderStyle } from './plants'
+import { generateOrgan, generatePlant, generatePlantDetailed, generateTerrain, terrainHeight } from './plants'
+import type { BranchRecord, Organ, Plant, PlantDetail, RenderStyle } from './plants'
 import { Atmosphere } from './atmosphere'
 import { Woodland } from './woodland'
 import { studioEnvironment } from './project'
@@ -38,6 +38,8 @@ export class Stage {
   private world = new T.Group()
   private distantGround = new T.Mesh(new T.PlaneGeometry(1100, 1100), new T.MeshStandardMaterial({ roughness: 1 }))
   private foliageMaterial = material.clone()
+  private wireframeMaterial: T.MeshStandardMaterial | undefined
+  private wireframeOn = false
   private atmosphere = new Atmosphere(this.scene)
   private woodland = new Woodland(this.world, this.foliageMaterial)
   private controls: OrbitControls
@@ -72,6 +74,14 @@ export class Stage {
   private animated = !matchMedia('(prefers-reduced-motion: reduce)').matches
   private guides = true
   private placementCursor = new T.Mesh(new T.RingGeometry(.36, .47, 36), new T.MeshBasicMaterial({ color: '#f1c18c', side: T.DoubleSide, depthWrite: false }))
+  private overlay = new T.Group()
+  private ghostGroup = new T.Group()
+  private ghostMaterial = new T.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .15, depthWrite: false })
+  private ghostKey = ''
+  private detail: PlantDetail | undefined
+  private specimenMesh: T.Mesh | undefined
+  private tipHandle: T.Mesh | undefined
+  private growth = 1
 
   constructor(host: HTMLElement) {
     this.renderer = new T.WebGLRenderer({ alpha: true, antialias: true })
@@ -87,6 +97,8 @@ export class Stage {
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
     this.atmosphere.animateMaterial(this.foliageMaterial)
+    this.wireframeMaterial = this.foliageMaterial.clone()
+    this.wireframeMaterial.wireframe = true
     this.controls.enableDamping = true
     this.controls.dampingFactor = .095
     this.controls.autoRotateSpeed = .74
@@ -105,7 +117,8 @@ export class Stage {
     this.distantGround.visible = false
     this.placementCursor.rotation.x = -Math.PI / 2
     this.placementCursor.visible = false
-    this.scene.add(this.distantGround, this.world, this.specimen, this.island, this.grid, this.sun, this.sun.target, this.sky, fill, this.placementCursor)
+    this.ghostGroup.visible = false
+    this.scene.add(this.distantGround, this.world, this.specimen, this.ghostGroup, this.overlay, this.island, this.grid, this.sun, this.sun.target, this.sky, fill, this.placementCursor)
     this.applyLight(this.lighting)
     this.frame()
 
@@ -307,12 +320,140 @@ export class Stage {
     return this.island.visible ? terrainHeight(x, z, this.radius) : 0
   }
 
-  private pointerRay(clientX: number, clientY: number) {
+  private ndc(clientX: number, clientY: number) {
     const { left, top, width, height } = this.renderer.domElement.getBoundingClientRect()
-    const at = new T.Vector2(2 * (clientX - left) / width - 1, 1 - 2 * (clientY - top) / height)
+    return new T.Vector2(2 * (clientX - left) / width - 1, 1 - 2 * (clientY - top) / height)
+  }
+
+  private pointerRay(clientX: number, clientY: number) {
     const ray = new T.Raycaster()
-    ray.setFromCamera(at, this.camera)
+    ray.setFromCamera(this.ndc(clientX, clientY), this.camera)
     return ray.ray
+  }
+
+  private pointerCaster(clientX: number, clientY: number) {
+    const ray = new T.Raycaster()
+    ray.setFromCamera(this.ndc(clientX, clientY), this.camera)
+    return ray
+  }
+
+  setControlsEnabled(enabled: boolean) {
+    this.controls.enabled = enabled
+  }
+
+  branchById(id: string) {
+    return this.detail?.branches.find(record => record.id === id)
+  }
+
+  branches() {
+    return this.detail?.branches ?? []
+  }
+
+  /** Scrub growth: geometry was emitted trunk-first, branch-by-branch, so draw range replays it. */
+  setGrowth(t: number) {
+    this.growth = T.MathUtils.clamp(t, 0, 1)
+    if (this.specimenMesh && this.detail) {
+      const count = Math.floor(this.detail.totalVertices * this.growth / 3) * 3
+      this.specimenMesh.geometry.setDrawRange(0, count)
+    }
+    this.dirty = true
+  }
+
+  getGrowth() {
+    return this.growth
+  }
+
+  setWireframe(enabled: boolean) {
+    this.wireframeOn = enabled
+    if (this.specimenMesh && this.wireframeMaterial) {
+      this.specimenMesh.material = enabled ? this.wireframeMaterial : this.foliageMaterial
+    }
+    this.dirty = true
+  }
+
+  pickBranch(clientX: number, clientY: number): BranchRecord | undefined {
+    if (!this.specimenMesh || !this.detail || this.forest) return undefined
+    const hits = this.pointerCaster(clientX, clientY).intersectObject(this.specimenMesh, false)
+    const hit = hits.find(item => item.faceIndex !== null && item.faceIndex !== undefined)
+    if (!hit || hit.faceIndex === null || hit.faceIndex === undefined) return undefined
+    const vertex = hit.faceIndex * 3
+    let found: BranchRecord | undefined
+    for (const record of this.detail.branches) {
+      if (vertex >= record.vertexStart && vertex < record.vertexEnd) return record
+      if (record.vertexStart <= vertex) found = record
+    }
+    return found
+  }
+
+  tipAt(clientX: number, clientY: number): BranchRecord | undefined {
+    if (!this.tipHandle || !this.tipHandle.visible) return undefined
+    const hits = this.pointerCaster(clientX, clientY).intersectObject(this.tipHandle, false)
+    if (!hits.length) return undefined
+    const id = this.tipHandle.userData.recordId as string
+    return this.branchById(id)
+  }
+
+  /** Intersect the pointer ray with the plane through the branch tip, facing the camera. Returns local (plant-space) point. */
+  dragTipPoint(clientX: number, clientY: number, record: BranchRecord): T.Vector3 | undefined {
+    const origin = this.specimenMesh?.position ?? new T.Vector3()
+    const tipWorld = new T.Vector3(record.tip[0], record.tip[1], record.tip[2]).add(origin)
+    const normal = new T.Vector3()
+    this.camera.getWorldDirection(normal)
+    const plane = new T.Plane().setFromNormalAndCoplanarPoint(normal, tipWorld)
+    const out = new T.Vector3()
+    if (!this.pointerRay(clientX, clientY).intersectPlane(plane, out)) return undefined
+    return out.sub(origin)
+  }
+
+  showBranch(record: BranchRecord | undefined) {
+    clear(this.overlay)
+    this.tipHandle = undefined
+    if (!record || !this.specimenMesh) { this.dirty = true; return }
+    this.overlay.position.copy(this.specimenMesh.position)
+    const points = record.points.map(([x, y, z]) => new T.Vector3(x, y, z))
+    const curve = new T.CatmullRomCurve3(points)
+    const tubeRadius = T.MathUtils.clamp(record.radius * 1.9, this.height * .004, this.height * .03)
+    const tube = new T.Mesh(
+      new T.TubeGeometry(curve, 24, tubeRadius, 8),
+      new T.MeshBasicMaterial({ color: '#f5c86b', transparent: true, opacity: .9, depthTest: false }),
+    )
+    tube.renderOrder = 50
+    const handleRadius = T.MathUtils.clamp(Math.max(record.radius * 3.4, this.height * .024), this.height * .012, this.height * .055)
+    const handle = new T.Mesh(
+      new T.SphereGeometry(handleRadius, 20, 14),
+      new T.MeshBasicMaterial({ color: '#ffd166', depthTest: false }),
+    )
+    handle.position.set(record.tip[0], record.tip[1], record.tip[2])
+    handle.renderOrder = 51
+    handle.userData.recordId = record.id
+    const baseDot = new T.Mesh(
+      new T.SphereGeometry(Math.max(handleRadius * .45, this.height * .008), 14, 10),
+      new T.MeshBasicMaterial({ color: '#a6ae83', depthTest: false }),
+    )
+    baseDot.position.set(record.base[0], record.base[1], record.base[2])
+    baseDot.renderOrder = 51
+    this.tipHandle = handle
+    this.overlay.add(tube, handle, baseDot)
+    this.dirty = true
+  }
+
+  updateGhost(plant: Plant | undefined, enabled: boolean) {
+    if (!enabled || !plant || this.forest) {
+      this.ghostGroup.visible = false
+      this.dirty = true
+      return
+    }
+    const key = JSON.stringify(plant) + ':' + this.style
+    if (key !== this.ghostKey) {
+      this.ghostKey = key
+      clear(this.ghostGroup)
+      const ghost = new T.Mesh(generatePlant(plant, 1, true, this.style), this.ghostMaterial)
+      ghost.name = 'Ghost'
+      ghost.position.y = this.specimenMesh?.position.y ?? 0
+      this.ghostGroup.add(ghost)
+    }
+    this.ghostGroup.visible = true
+    this.dirty = true
   }
 
   pickPlant(clientX: number, clientY: number, plants: Plant[]) {
@@ -378,12 +519,25 @@ export class Stage {
     if (this.island.visible) this.makeIsland(this.radius, 77241, false)
     if (this.world.visible) this.woodland.configure({ seed: 77241, plants: [], style: this.style, foliage: leafy, populate: false, wooded: false, ground: this.environment.groundTint, density: 0, grass: this.environment.grass })
     clear(this.specimen)
-    const specimen = new T.Mesh(organ ? generateOrgan(organ, plant.seed, this.style) : generatePlant(plant, 1, leafy, this.style), this.foliageMaterial)
+    clear(this.overlay)
+    this.tipHandle = undefined
+    this.detail = undefined
+    this.specimenMesh = undefined
+    let specimen: T.Mesh
+    const activeMaterial = this.wireframeOn && this.wireframeMaterial ? this.wireframeMaterial : this.foliageMaterial
+    if (organ) {
+      specimen = new T.Mesh(generateOrgan(organ, plant.seed, this.style), activeMaterial)
+    } else {
+      this.detail = generatePlantDetailed(plant, 1, leafy, this.style)
+      specimen = new T.Mesh(this.detail.geometry, activeMaterial)
+    }
     specimen.name = organ?.name ?? plant.name
     specimen.position.y = this.groundHeight(0, 0)
     specimen.castShadow = true
     specimen.receiveShadow = true
+    this.specimenMesh = specimen
     this.specimen.add(specimen)
+    this.setGrowth(this.growth)
     if (organ) {
       this.height = Math.max(.12, organ.size * 1.4)
       this.radius = Math.max(.14, organ.size * 1.35)
