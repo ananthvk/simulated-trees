@@ -188,20 +188,18 @@ export class Stage {
 
   frame() {
     if (this.forest) {
-      this.controls.target.set(-5, 7.5, -8)
-      this.camera.position.set(40, 47, 46)
+      this.controls.target.set(-4, 8, 9)
+      this.camera.position.set(29, 72, 49)
       this.controls.minDistance = 2
       this.controls.maxDistance = 240
       this.controls.update()
       this.dirty = true
       return
     }
-    const y = this.forest ? this.height * .23 : this.height * .48
+    const y = this.height * .48
     this.controls.target.set(0, y, 0)
-    const distance = Math.max(this.height * 2.95, this.radius * (this.forest ? 4.18 : 4.12))
-    const angle = this.forest ? .56 : .22
-    const direction = new T.Vector3(.59, this.environment.ground === 'Field' && !this.forest ? .08 : angle, .80).normalize()
-    if (this.forest) direction.set(.56, .69, .73).normalize()
+    const distance = Math.max(this.height * 2.95, this.radius * 4.12)
+    const direction = new T.Vector3(.59, this.environment.ground === 'Field' ? .08 : .22, .80).normalize()
     this.camera.position.copy(direction.multiplyScalar(distance)).add(this.controls.target)
     this.controls.minDistance = Math.max(.6, this.radius * .39)
     this.controls.maxDistance = distance * 3

@@ -108,7 +108,7 @@ void main() {
   vec3 eye = cameraWorld[3].xyz;
   vec3 offset = hit - eye;
   float distanceToSurface = length(offset);
-  float limit = min(distanceToSurface, 140.);
+  float limit = min(distanceToSurface, 195.);
   vec3 ray = offset / max(.001, distanceToSurface);
   const float steps = 16.;
   float stepLength = limit / steps;
@@ -119,7 +119,8 @@ void main() {
   for (float i = 0.; i < steps; i++) {
     vec3 p = eye + ray * ((i + jitter) * stepLength);
     float band = .65 + noise(p.xz * .057 + vec2(fogTime * .036, 0.)) * .58;
-    float localDensity = density * band * (.09 + .91 * exp(-max(p.y - 1.5, 0.) * .164));
+    float canopyMist = .56 + .44 * exp(-max(p.y - 2., 0.) * .046);
+    float localDensity = density * band * canopyMist;
     float transmission = exp(-localDensity * stepLength);
     vec2 canopy = p.xz + sunDirection.xz * max(0., 9.5 - p.y) / max(.14, sunDirection.y);
     float shaft = smoothstep(.48, .76, noise(canopy * .15 + 7.));
@@ -241,7 +242,7 @@ export class Atmosphere {
     u.night.value = options.sky === 'Night' ? 1 : 0
     fog.fogColor.value.set(horizon).multiply(u.tint.value).multiplyScalar(options.sky === 'Night' ? .61 : .71)
     fog.sunlight.value.set(light).multiplyScalar(glow)
-    fog.density.value = options.fog / 100 * .044
+    fog.density.value = options.fog / 100 * .022
     if (options.sun) this.sunDirection.copy(options.sun).normalize()
     else if (options.sky === 'Dawn') this.sunDirection.set(-.63, .145, -.76).normalize()
     else if (options.sky === 'Night') this.sunDirection.set(-.20, .47, -.86).normalize()

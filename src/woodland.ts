@@ -3,7 +3,7 @@ import { generatePlant, growthOf, random } from './plants'
 import type { Plant, RenderStyle } from './plants'
 
 const tileSize = 44
-const tileReach = 3
+const tileReach = 4
 const terrainSteps = 24
 const TAU = Math.PI * 2
 
@@ -213,11 +213,12 @@ export class Woodland {
       const entering = !this.center
       this.center = center
       const next = new Set<string>()
+      const reach = this.options.wooded ? tileReach : 3
       this.pending = []
-      for (let z = -tileReach; z <= tileReach; z++) {
-        for (let x = -tileReach; x <= tileReach; x++) {
+      for (let z = -reach; z <= reach; z++) {
+        for (let x = -reach; x <= reach; x++) {
           const distance = Math.hypot(x, z)
-          if (distance > tileReach + .55) continue
+          if (distance > reach + .55) continue
           const key = keyOf(tx + x, tz + z)
           next.add(key)
           if (!this.tiles.has(key)) this.pending.push({ x: tx + x, z: tz + z, distance })
@@ -240,7 +241,10 @@ export class Woodland {
         }
         changed = true
       })
-      this.pending.sort((a, b) => a.distance - b.distance)
+      const heading = camera.getWorldDirection(new T.Vector3())
+      const priority = (tile: TileCoordinate) => tile.distance
+        - ((tile.x - tx) * heading.x + (tile.z - tz) * heading.z) * .65
+      this.pending.sort((a, b) => priority(a) - priority(b))
       // Fill the camera's immediate neighborhood before yielding to the next frame.
       if (entering) {
         for (let i = 0; i < 5 && this.pending.length; i++) this.appendTile(this.pending.shift()!)
@@ -272,7 +276,7 @@ export class Woodland {
     tile.add(floor)
     const near = coordinate.distance <= 1.45
     if (this.options.populate) this.addPlants(tile, tx, tz, near)
-    this.addGrass(tile, x0, z0, r, coordinate.distance)
+    if (coordinate.distance <= 3) this.addGrass(tile, x0, z0, r, coordinate.distance)
     this.root.add(tile)
     this.tiles.set(keyOf(tx, tz), { root: tile, own: [floor.geometry], x: tx, z: tz, near })
   }
