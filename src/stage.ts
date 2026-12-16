@@ -36,6 +36,7 @@ export class Stage {
   private scene = new T.Scene()
   private camera = new T.PerspectiveCamera(35, 1, .05, 450)
   private world = new T.Group()
+  private distantGround = new T.Mesh(new T.PlaneGeometry(1100, 1100), new T.MeshStandardMaterial({ roughness: 1 }))
   private foliageMaterial = material.clone()
   private atmosphere = new Atmosphere(this.scene)
   private woodland = new Woodland(this.world, this.foliageMaterial)
@@ -97,9 +98,11 @@ export class Stage {
     const fill = new T.DirectionalLight('#ccdba4', .83)
     fill.position.set(2, 7, -8)
     this.shadow.rotation.x = -Math.PI / 2
+    this.distantGround.rotation.x = -Math.PI / 2
+    this.distantGround.visible = false
     this.placementCursor.rotation.x = -Math.PI / 2
     this.placementCursor.visible = false
-    this.scene.add(this.world, this.specimen, this.island, this.grid, this.sun, this.sun.target, this.sky, fill, this.placementCursor)
+    this.scene.add(this.distantGround, this.world, this.specimen, this.island, this.grid, this.sun, this.sun.target, this.sky, fill, this.placementCursor)
     this.applyLight(this.lighting)
     this.frame()
 
@@ -118,7 +121,10 @@ export class Stage {
       if (document.hidden) return
       this.controls.update()
       if (this.forest && this.dirty) this.positionSun()
-      if (this.world.visible) this.dirty = this.woodland.update(this.camera) || this.dirty
+      if (this.world.visible) {
+        this.distantGround.position.set(this.camera.position.x, -10, this.camera.position.z)
+        this.dirty = this.woodland.update(this.camera) || this.dirty
+      }
       if (this.animated) {
         this.woodland.animate(time / 1000, this.environment.wind / 100)
         this.atmosphere.tick(dt, this.camera, this.world.visible ? (x, z) => this.groundHeight(x, z) : undefined)
@@ -258,6 +264,8 @@ export class Stage {
     this.camera.fov = mode === 'forest' ? 54 : 35
     this.camera.updateProjectionMatrix()
     this.world.visible = mode === 'forest' || environment.ground === 'Field'
+    this.distantGround.visible = this.world.visible
+    this.distantGround.material.color.set(environment.groundTint).multiplyScalar(.69)
     this.island.visible = !this.world.visible && environment.ground === 'Island'
     this.grid.visible = this.guides && this.island.visible
     if (!this.world.visible) this.woodland.clear()
@@ -352,6 +360,7 @@ export class Stage {
       this.island.visible = false
       this.grid.visible = false
       this.world.visible = false
+      this.distantGround.visible = false
       specimen.position.y = 0
     }
     this.applyLight(this.lighting)
