@@ -83,6 +83,29 @@ export interface Plant {
   palette?: string[]
   /** Per-branch tip bends, keyed by BranchRecord.id. Absent = natural curve. */
   branchMods?: Record<string, BranchOffset>
+  /** Environment pressure: a neighbor in this horizontal direction (unit x,z) shades growth. */
+  env?: { shade: [number, number]; strength: number }
+  /** Uniform overall size multiplier (1 = natural size). Applied inside generation. */
+  size?: number
+}
+
+/** Returns the plant with height/spread/trunk (and absolute organ sizes) scaled by `size`. */
+export function plantAtSize(plant: Plant): Plant {
+  const s = plant.size ?? 1
+  if (s === 1) return plant
+  return {
+    ...plant,
+    height: plant.height * s,
+    spread: plant.spread * s,
+    trunk: plant.trunk * s,
+    growth: plant.growth ? {
+      ...plant.growth,
+      leafSize: plant.growth.leafSize * s,
+      bloomSize: plant.growth.bloomSize * s,
+      fruitSize: plant.growth.fruitSize * s,
+    } : plant.growth,
+    organs: plant.organs?.map(organ => ({ ...organ, size: organ.size * s })),
+  }
 }
 
 const tuple = (p: T.Vector3): BranchOffset => [p.x, p.y, p.z]
@@ -445,7 +468,8 @@ function tree(p: Plant, mesh: MeshData, rng: () => number, detail: number, leafy
     const radial = v(Math.cos(angle), 0, Math.sin(angle))
     const lateral = v(-radial.z, 0, radial.x)
     const start = stem(crownStart + t * (.80 - crownStart))
-    const reach = w * (.45 - t * crownTaper) * (.83 + rng() * .27)
+    const shadeAmt = p.env ? Math.max(0, radial.x * p.env.shade[0] + radial.z * p.env.shade[1]) * p.env.strength : 0
+    const reach = w * (.45 - t * crownTaper) * (.83 + rng() * .27) * (1 - .45 * shadeAmt)
     const lift = h * (boughLift - t * boughLift * .5625) * (.80 + rng() * .38)
     const bend = modOffset(p, `branch-${i}`)
     const at = (f: number) => start.clone().addScaledVector(radial, reach * f)
@@ -494,7 +518,8 @@ function understory(p: Plant, mesh: MeshData, rng: () => number, leafy: boolean)
     const radial = v(Math.sin(angle), 0, Math.cos(angle))
     const side = v(-radial.z, 0, radial.x)
     const rise = h * (.48 + rng() * .52)
-    const reach = w * (.13 + rng() * .37)
+    const shadeAmt = p.env ? Math.max(0, radial.x * p.env.shade[0] + radial.z * p.env.shade[1]) * p.env.strength : 0
+    const reach = w * (.13 + rng() * .37) * (1 - .45 * shadeAmt)
     const bend = modOffset(p, `stem-${i}`)
     const out = (t: number) => radial.clone().multiplyScalar(reach * t ** 1.55).setY(rise * (p.form === 'fern' ? Math.sin(t * 2.05) : t)).addScaledVector(bend, t * t)
     const tint = palette[i % palette.length].clone().offsetHSL((rng() - .5) * .13, (rng() - .5) * .18, (rng() - .5) * .21)
@@ -666,7 +691,9 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
     const side = v(-radial.z, 0, radial.x)
     const f = i / Math.max(1, p.branches - 1)
     const r = random(Math.floor(rng() * 4294967296))
-    const reach = w * (.23 + r() * .25)
+    const shadeAmt = p.env && architecture !== 'Fungus'
+      ? Math.max(0, radial.x * p.env.shade[0] + radial.z * p.env.shade[1]) * p.env.strength : 0
+    const reach = w * (.23 + r() * .25) * (1 - .45 * shadeAmt)
     const rise = h * (.48 + r() * .48)
     if (architecture === 'Fungus') {
       const at = radial.clone().multiplyScalar(reach * (i ? .83 : .07))
@@ -707,7 +734,9 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
       const length = reach * (1 - f * g.taper * .9)
       const bend = modOffset(p, `branch-${i}`)
       const at = (t: number) => start.clone().addScaledVector(radial, length * t).addScaledVector(side, Math.sin(t * 4) * length * g.curl * .36)
-        .add(v(0, (architecture === 'Conifer' ? .075 : .30) * h * t * (1 - f * .60), 0)).addScaledVector(bend, t * t)
+        .add(v(0, (architecture === 'Conifer' ? .075 : .30) * h * t * (1 - f * .60), 0))
+        .add(v(-(p.env?.shade[0] ?? 0) * shadeAmt * length * .16 * t, 0, -(p.env?.shade[1] ?? 0) * shadeAmt * length * .16 * t))
+        .addScaledVector(bend, t * t)
       const branchPoints = Array.from({ length: 6 }, (_, j) => at(j / 5))
       mesh.beginBranch({
         id: `branch-${i}`, index: i, kind: 'Branch', label: `Branch ${i + 1}`, parent: 'Trunk', depth: 1,
@@ -783,7 +812,8 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
   }
 }
 
-export function generatePlantDetailed(plant: Plant, detail = 1, leafy = true, style: RenderStyle = 'poly'): PlantDetail {
+export function generatePlantDetailed(input: Plant, detail = 1, leafy = true, style: RenderStyle = 'poly'): PlantDetail {
+  const plant = plantAtSize(input)
   const data = new MeshData(style)
   const rng = random(plant.seed)
   if (plant.growth || plant.organs?.length) composite(plant, data, detail, leafy)

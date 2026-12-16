@@ -7,7 +7,7 @@ import { ForestAudio } from './atmosphere'
 import { defaultForest, woodlandEnvironment, readCollection, seed, studioEnvironment, uid, writeCollection } from './project'
 import type { Mode, Placement, SavedPlant } from './project'
 
-const icons = import.meta.glob<string>('../node_modules/lucide-static/icons/{sprout,trees,leaf,bookmark,dices,sliders-horizontal,focus,rotate-3d,move,mouse,expand,grid-3x3,check,plus,x,undo-2,sun,trash-2,palette,mouse-pointer-2,shuffle,download,image,box,volume-2,volume-x,wind,folder,search,crosshair,flower-2,layers,copy,pencil,eye}.svg', { eager: true, query: '?raw', import: 'default' })
+const icons = import.meta.glob<string>('../node_modules/lucide-static/icons/{sprout,trees,leaf,bookmark,dices,sliders-horizontal,focus,rotate-3d,move,mouse,expand,grid-3x3,check,plus,x,undo-2,redo-2,sun,trash-2,palette,mouse-pointer-2,shuffle,download,image,box,volume-2,volume-x,wind,folder,search,crosshair,flower-2,layers,copy,pencil,eye,person-standing,link,refresh-ccw}.svg', { eager: true, query: '?raw', import: 'default' })
 const icon = (name: string) => (icons[`../node_modules/lucide-static/icons/${name}.svg`] ?? '').replace('<svg', '<svg aria-hidden="true" focusable="false"')
 const byId = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E
 const esc = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
@@ -15,11 +15,71 @@ const button = (text: string, key: string, glyph: string, cls = 'secondary') => 
 const iconButton = (text: string, key: string, glyph: string, pressed?: boolean) => `<button type="button" class="icon-button" id="${key}" title="${text}" aria-label="${text}" ${pressed === undefined ? '' : `aria-pressed="${pressed}"`}>${icon(glyph)}</button>`
 const clone = <T,>(value: T): T => structuredClone(value)
 
+interface ThemeDef { label: string; dark: boolean; swatch: [string, string, string]; vars: Record<string, string> }
+const THEME_VARS = ['--shell', '--panel', '--field', '--surface', '--line', '--edge', '--ink', '--text', '--muted', '--olive', '--selected', '--amber', '--blue', '--danger', '--scene-0', '--scene-1', '--scene-2'] as const
+const THEMES: Record<string, ThemeDef> = {
+  verdant: { label: 'Verdant (default)', dark: true, swatch: ['#282828', '#a9b665', '#d4be98'], vars: {} },
+  gruvbox: { label: 'Gruvbox Dark', dark: true, swatch: ['#282828', '#b8bb26', '#ebdbb2'], vars: { '--shell': '#1d1d1d', '--panel': '#282828', '--field': '#242424', '--surface': '#3c3836', '--line': '#3c3836', '--edge': '#504945', '--ink': '#ebdbb2', '--text': '#d5c4a1', '--muted': '#a89984', '--olive': '#b8bb26', '--selected': '#3f4423', '--amber': '#fabd2f', '--blue': '#83a598', '--danger': '#fb4934', '--scene-0': '#3b3a2e', '--scene-1': '#282828', '--scene-2': '#1d1d1d' } },
+  catppuccin: { label: 'Catppuccin Mocha', dark: true, swatch: ['#1e1e2e', '#cba6f7', '#cdd6f4'], vars: { '--shell': '#181825', '--panel': '#1e1e2e', '--field': '#1e1e2e', '--surface': '#313244', '--line': '#313244', '--edge': '#45475a', '--ink': '#cdd6f4', '--text': '#cdd6f4', '--muted': '#a6adc8', '--olive': '#cba6f7', '--selected': '#3b3654', '--amber': '#f9e2af', '--blue': '#89b4fa', '--danger': '#f38ba8', '--scene-0': '#33304d', '--scene-1': '#1e1e2e', '--scene-2': '#141420' } },
+  'catppuccin-latte': { label: 'Catppuccin Latte', dark: false, swatch: ['#eff1f5', '#8839ef', '#4c4f69'], vars: { '--shell': '#e6e9ef', '--panel': '#eff1f5', '--field': '#eff1f5', '--surface': '#ccd0da', '--line': '#ccd0da', '--edge': '#bcc0cc', '--ink': '#4c4f69', '--text': '#4c4f69', '--muted': '#8c8fa1', '--olive': '#8839ef', '--selected': '#ddd3f5', '--amber': '#df8e1d', '--blue': '#1e66f5', '--danger': '#d20f39', '--scene-0': '#e3e0f0', '--scene-1': '#eff1f5', '--scene-2': '#dde1ea' } },
+  everforest: { label: 'Everforest Dark', dark: true, swatch: ['#2d353b', '#a7c080', '#d3c6aa'], vars: { '--shell': '#232a2e', '--panel': '#2d353b', '--field': '#2d353b', '--surface': '#3d484d', '--line': '#3d484d', '--edge': '#4b585f', '--ink': '#d3c6aa', '--text': '#d8c9a3', '--muted': '#859289', '--olive': '#a7c080', '--selected': '#3d4a3a', '--amber': '#dbbc7f', '--blue': '#7fbbb3', '--danger': '#e67e80', '--scene-0': '#35413c', '--scene-1': '#2d353b', '--scene-2': '#22282c' } },
+  'everforest-light': { label: 'Everforest Light', dark: false, swatch: ['#f3ead3', '#8da101', '#5c6a72'], vars: { '--shell': '#e9e2cb', '--panel': '#f3ead3', '--field': '#f3ead3', '--surface': '#e5ddc5', '--line': '#e5ddc5', '--edge': '#c9c2ab', '--ink': '#5c6a72', '--text': '#434f55', '--muted': '#93a1a1', '--olive': '#8da101', '--selected': '#e7e9cb', '--amber': '#dfa000', '--blue': '#3a94c5', '--danger': '#f85552', '--scene-0': '#e9e4cd', '--scene-1': '#f3ead3', '--scene-2': '#e2dabf' } },
+  'rose-pine': { label: 'Rosé Pine', dark: true, swatch: ['#191724', '#c4a7e7', '#e0def4'], vars: { '--shell': '#13111d', '--panel': '#191724', '--field': '#191724', '--surface': '#26233a', '--line': '#26233a', '--edge': '#403d52', '--ink': '#e0def4', '--text': '#e0def4', '--muted': '#908caa', '--olive': '#c4a7e7', '--selected': '#2e2a4a', '--amber': '#f6c177', '--blue': '#9ccfd8', '--danger': '#eb6f92', '--scene-0': '#262038', '--scene-1': '#191724', '--scene-2': '#13111d' } },
+  'tokyo-night': { label: 'Tokyo Night', dark: true, swatch: ['#1a1b26', '#7aa2f7', '#c0caf5'], vars: { '--shell': '#16161e', '--panel': '#1a1b26', '--field': '#1a1b26', '--surface': '#24283b', '--line': '#24283b', '--edge': '#3b4261', '--ink': '#c0caf5', '--text': '#c0caf5', '--muted': '#565f89', '--olive': '#7aa2f7', '--selected': '#2c3150', '--amber': '#e0af68', '--blue': '#bb9af7', '--danger': '#f7768e', '--scene-0': '#232742', '--scene-1': '#1a1b26', '--scene-2': '#12131d' } },
+  dracula: { label: 'Dracula', dark: true, swatch: ['#282a36', '#bd93f9', '#f8f8f2'], vars: { '--shell': '#21222c', '--panel': '#282a36', '--field': '#282a36', '--surface': '#343746', '--line': '#44475a', '--edge': '#6272a4', '--ink': '#f8f8f2', '--text': '#f8f8f2', '--muted': '#6272a4', '--olive': '#bd93f9', '--selected': '#3d3555', '--amber': '#f1fa8c', '--blue': '#8be9fd', '--danger': '#ff5555', '--scene-0': '#353849', '--scene-1': '#282a36', '--scene-2': '#1e1f29' } },
+  nord: { label: 'Nord', dark: true, swatch: ['#2e3440', '#88c0d0', '#d8dee9'], vars: { '--shell': '#242933', '--panel': '#2e3440', '--field': '#2e3440', '--surface': '#434c5e', '--line': '#3b4252', '--edge': '#4c566a', '--ink': '#d8dee9', '--text': '#d8dee9', '--muted': '#7b88a1', '--olive': '#88c0d0', '--selected': '#3a4a5a', '--amber': '#ebcb8b', '--blue': '#81a1c1', '--danger': '#bf616a', '--scene-0': '#3b4252', '--scene-1': '#2e3440', '--scene-2': '#232833' } },
+  solarized: { label: 'Solarized Dark', dark: true, swatch: ['#002b36', '#859900', '#93a1a1'], vars: { '--shell': '#00151c', '--panel': '#002b36', '--field': '#002b36', '--surface': '#073642', '--line': '#073642', '--edge': '#586e75', '--ink': '#93a1a1', '--text': '#93a1a1', '--muted': '#586e75', '--olive': '#859900', '--selected': '#0b3f3a', '--amber': '#b58900', '--blue': '#268bd2', '--danger': '#dc322f', '--scene-0': '#073642', '--scene-1': '#002b36', '--scene-2': '#00151c' } },
+  onedark: { label: 'One Dark', dark: true, swatch: ['#282c34', '#61afef', '#abb2bf'], vars: { '--shell': '#21252b', '--panel': '#282c34', '--field': '#282c34', '--surface': '#3e4451', '--line': '#3e4451', '--edge': '#4b5263', '--ink': '#abb2bf', '--text': '#abb2bf', '--muted': '#5c6370', '--olive': '#61afef', '--selected': '#2f3a4d', '--amber': '#e5c07b', '--blue': '#61afef', '--danger': '#e06c75', '--scene-0': '#2f3642', '--scene-1': '#282c34', '--scene-2': '#1c1f26' } },
+  kanagawa: { label: 'Kanagawa', dark: true, swatch: ['#1f1f28', '#dca561', '#dcd7ba'], vars: { '--shell': '#181820', '--panel': '#1f1f28', '--field': '#1f1f28', '--surface': '#2a2a37', '--line': '#2a2a37', '--edge': '#363646', '--ink': '#dcd7ba', '--text': '#dcd7ba', '--muted': '#727169', '--olive': '#dca561', '--selected': '#3a2c22', '--amber': '#ff9e3b', '--blue': '#7fb4ca', '--danger': '#e46876', '--scene-0': '#2a2430', '--scene-1': '#1f1f28', '--scene-2': '#16161e' } },
+}
+let currentTheme = 'verdant'
+function applyTheme(name: string, save = true) {
+  const theme = THEMES[name] ?? THEMES.verdant
+  const root = document.documentElement
+  for (const key of THEME_VARS) root.style.removeProperty(key)
+  for (const [key, value] of Object.entries(theme.vars)) root.style.setProperty(key, value)
+  root.style.colorScheme = theme.dark ? 'dark' : 'light'
+  root.dataset.theme = name in THEMES ? name : 'verdant'
+  currentTheme = name in THEMES ? name : 'verdant'
+  if (save) { try { localStorage.setItem('verdant.theme', currentTheme) } catch { /* Session preference still works. */ } }
+  document.querySelectorAll<HTMLButtonElement>('[data-theme-pick]').forEach(el =>
+    el.setAttribute('aria-pressed', String(el.dataset.themePick === currentTheme)))
+}
+function renderThemeMenu() {
+  byId('theme-menu').innerHTML = Object.entries(THEMES).map(([name, theme]) =>
+    `<button type="button" class="theme-option" data-theme-pick="${name}" aria-pressed="${name === currentTheme}">
+      <span class="theme-swatches"><i style="background:${theme.swatch[0]}"></i><i style="background:${theme.swatch[1]}"></i><i style="background:${theme.swatch[2]}"></i></span>
+      <span>${theme.label}</span></button>`).join('')
+}
+
 let collection = readCollection()
 let mode: Mode = 'studio'
 let plant = clone(catalogue[0])
 let baseline = clone(plant)
 let selected = 'preset-0'
+try {
+  const shared = location.hash.match(/#p=([A-Za-z0-9_-]+)/)
+  if (shared) {
+    const padded = shared[1] + '='.repeat((4 - shared[1].length % 4) % 4)
+    const binary = atob(padded.replace(/-/g, '+').replace(/_/g, '/'))
+    const decoded = JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, c => c.charCodeAt(0)))) as Plant
+    if (decoded && typeof decoded.height === 'number' && typeof decoded.seed === 'number' && typeof decoded.form === 'string') {
+      plant = decoded
+      baseline = clone(plant)
+      selected = 'shared'
+    }
+  }
+} catch { /* A malformed link falls back to the opening oak. */ }
+if (selected !== 'shared') {
+  try {
+    const saved = JSON.parse(localStorage.getItem('verdant.session.v1') ?? 'null') as Plant | null
+    if (saved && typeof saved.height === 'number' && typeof saved.seed === 'number' && typeof saved.form === 'string') {
+      plant = saved
+      baseline = clone(plant)
+      selected = 'session'
+    }
+  } catch { /* Session restore is best-effort. */ }
+}
 let library = 'presets'
 let style: RenderStyle = 'realistic'
 try {
@@ -57,14 +117,31 @@ let busy = false
 const thumbs = new Map<string, string>()
 let growthT = 1
 let growthAnim = 0
-let compare = false
+let compareMode = 0
+let lastSessionSave = 0
 let selectedBranchId = ''
 let graftKind: Organ['kind'] | '' = ''
 let draggingBranch = false
-let dragBranchId = ''
 let switchWarned = false
 let inspectorOpen = false
 let wireframe = false
+let handlesOn = true
+try { handlesOn = localStorage.getItem('verdant.handles') !== '0' } catch { /* Default visible. */ }
+
+let resetOnNew = false
+try { resetOnNew = localStorage.getItem('verdant.reset-on-new') === '1' } catch { /* Default off: reseeding keeps your edits. */ }
+
+function clearUserMods() {
+  plant.branchMods = undefined
+  if (plant.organs) plant.organs = plant.organs.filter(organ => organ.branch === undefined)
+}
+
+function setHandles(enabled: boolean) {
+  handlesOn = enabled
+  stage?.setHandlesVisible(enabled)
+  document.getElementById('handles')?.setAttribute('aria-pressed', String(enabled))
+  try { localStorage.setItem('verdant.handles', enabled ? '1' : '0') } catch { /* Session preference still works. */ }
+}
 let traySuppressClick = false
 
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
@@ -82,16 +159,25 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
             <button type="button" data-mode="forest" aria-pressed="false">${icon('trees')}<span>Forest</span></button>
           </nav>
           <button type="button" class="secondary" id="inspector-toggle" aria-pressed="false">${icon('sliders-horizontal')}<span>Tree</span></button>
+          ${button('Randomize', 'random-top', 'dices', 'secondary')}
+          ${button('Reset', 'reset-plant', 'refresh-ccw', 'secondary')}
           <details class="export-menu" id="export-menu">
             <summary class="secondary" aria-label="Export">${icon('download')}<span>Export</span></summary>
             <div class="export-options">
               <button type="button" data-export="png">${icon('image')}<span>Save render</span><small>PNG</small></button>
+              <button type="button" data-export="strip">${icon('image')}<span>Growth strip</span><small>PNG</small></button>
               <button type="button" data-export="glb">${icon('box')}<span>Save 3D object</span><small>GLB</small></button>
               <button type="button" data-export="obj" id="obj-export">${icon('box')}<span>Save as Wavefront</span><small>OBJ</small></button>
             </div>
           </details>
           ${button('Save', 'top-action', 'bookmark', 'primary')}
+          ${button('Share', 'share', 'link', 'secondary')}
         </div>
+      </div>
+      <div class="theme-picker">
+        <button type="button" class="secondary" id="theme-toggle" aria-pressed="false" title="Color theme">${icon('palette')}<span>Theme</span></button>
+        <div class="theme-menu" id="theme-menu" hidden></div>
+        <button type="button" class="secondary forest-only" id="forest-only" aria-pressed="false" title="Only my placed trees — no wild scatter" hidden>My trees only</button>
       </div>
       <aside class="inspector" id="inspector" aria-label="Plant controls" hidden>
         <div class="inspector-head"><strong id="inspector-title">Tree</strong><button type="button" id="inspector-close" aria-label="Close controls">${icon('x')}</button></div>
@@ -101,16 +187,24 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       <div class="growth-ui" id="growth-ui">
         <input id="growth-scrub" type="range" min="0" max="1000" step="1" value="1000" aria-label="Growth timeline — scrub to replay growth from trunk to crown">
         <button type="button" id="growth-label" class="growth-label-btn" aria-pressed="false" title="Play growth from seed to mature tree">▶ Mature tree · 100%</button>
+        ${iconButton('Undo', 'undo', 'undo-2')}
+        ${iconButton('Redo', 'redo', 'redo-2')}
         <label class="seed-token" for="seed">Seed <input id="seed" type="number" min="0" max="4294967295" aria-label="Scene seed"></label>
+        <label class="seed-token reset-toggle" title="When on, reseeding discards your branch bends and grafted organs first"><input type="checkbox" id="reset-on-new"> Reset on reseed</label>
         ${iconButton('Reseed', 'seed-reroll', 'dices')}
         ${iconButton('Frame scene', 'frame', 'focus')}
         ${iconButton('Compare with original', 'compare', 'layers', false)}
         ${iconButton('Sound', 'audio', 'volume-x', false)}
+        ${iconButton('Buds and handles', 'handles', 'eye', true)}
         <button type="button" id="scene-status" class="scene-status-mini" aria-pressed="false" title="View the model as its triangles"></button>
+        <div class="quality-switch" role="group" aria-label="Render quality">
+          <button type="button" data-style="poly" title="Low Poly">Low</button><button type="button" data-style="realistic" title="Realistic">Real</button><button type="button" data-style="ultra" title="Ultra">Ultra</button>
+        </div>
       </div>
       <div class="branch-chip" id="branch-chip" hidden>
         <div class="branch-chip-head"><strong id="branch-title">Branch</strong><button type="button" id="branch-close" aria-label="Close branch details">${icon('x')}</button></div>
         <p id="branch-meta"></p>
+        <canvas id="branch-graph" width="214" height="64" aria-label="Branch lineage graph — click a point to select that branch"></canvas>
         <p class="branch-hint" id="branch-hint">Drag the glowing tip to bend this branch.</p>
         <div class="branch-actions">
           <button type="button" class="secondary" id="bend-all">Apply bend to all</button>
@@ -125,6 +219,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
         </div>
         <p class="branch-hint" id="graft-hint" hidden>Click a branch to graft there. Growth controls and grafts are saved with the plant.</p>
       </div>
+      <div class="handle-hint" id="handle-hint" hidden></div>
       <div class="viewport-strip" id="placement-hint" hidden role="status">Click the terrain to plant <span></span><button type="button" id="stop-place" aria-label="Stop placing">${icon('x')}</button></div>
     </div>
   </section>
@@ -143,6 +238,13 @@ function persist(next: typeof collection) {
   try { writeCollection(next) } catch { toast('Browser storage is unavailable or full.'); return false }
   collection = next
   return true
+}
+
+function fmtTris(n: number) {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`
+  return String(Math.round(n))
 }
 
 function growthStageLabel(t: number) {
@@ -208,6 +310,93 @@ function renderBranchChip() {
   byId('branch-hint').textContent = record.index < 0
     ? 'The trunk frames everything else. Bend a branch instead.'
     : 'Drag the glowing tip to bend this branch.'
+  drawBranchGraph(record)
+}
+
+function drawBranchGraph(selected: BranchRecord) {
+  const canvas = byId<HTMLCanvasElement>('branch-graph')
+  const ctx = canvas.getContext('2d')
+  if (!ctx || !stage) return
+  const records = stage.branches()
+  const W = canvas.width
+  const H = canvas.height
+  ctx.clearRect(0, 0, W, H)
+  ctx.strokeStyle = 'rgba(166,174,131,.25)'
+  ctx.beginPath()
+  ctx.moveTo(8, H - 10)
+  ctx.lineTo(W - 8, H - 10)
+  ctx.stroke()
+  const maxY = Math.max(.01, plant.height)
+  const px = (record: BranchRecord) => 8 + record.born * (W - 16)
+  const py = (record: BranchRecord) => H - 10 - (record.tip[1] / maxY) * (H - 18)
+  for (const record of records) {
+    ctx.strokeStyle = 'rgba(166,174,131,.45)'
+    ctx.beginPath()
+    ctx.moveTo(8, H - 10)
+    ctx.lineTo(px(record), py(record))
+    ctx.stroke()
+  }
+  for (const record of records) {
+    const isSel = record.id === selected.id
+    ctx.beginPath()
+    ctx.arc(px(record), py(record), isSel ? 5 : 3, 0, Math.PI * 2)
+    ctx.fillStyle = record.id === 'trunk' ? '#e8b07a' : isSel ? '#ffd166' : '#a6ae83'
+    ctx.fill()
+    if (isSel) { ctx.strokeStyle = '#ffd166'; ctx.stroke() }
+  }
+  ctx.fillStyle = 'rgba(166,174,131,.8)'
+  ctx.font = '9px sans-serif'
+  ctx.fillText('born →', 8, H - 1)
+  ctx.fillText('height ↑', W - 44, 10)
+}
+
+const plantSnap = () => JSON.stringify(plant)
+let past: string[] = []
+let future: string[] = []
+let pendingSnap: string | undefined
+let witnessOn = false
+
+function paintHistoryButtons() {
+  const undo = document.getElementById('undo') as HTMLButtonElement | null
+  const redo = document.getElementById('redo') as HTMLButtonElement | null
+  if (undo) undo.disabled = !past.length
+  if (redo) redo.disabled = !future.length
+}
+
+function pushPast(state: string) {
+  past.push(state)
+  if (past.length > 80) past.shift()
+  future = []
+  pendingSnap = undefined
+  paintHistoryButtons()
+}
+
+function restorePlant(json: string) {
+  plant = JSON.parse(json) as Plant
+  renderEditor(true)
+  renderLibrary()
+  schedule(true)
+}
+
+function undoPlant() {
+  if (!past.length || activePointers.size) return
+  future.push(plantSnap())
+  restorePlant(past.pop()!)
+  paintHistoryButtons()
+}
+
+function redoPlant() {
+  if (!future.length || activePointers.size) return
+  past.push(plantSnap())
+  restorePlant(future.pop()!)
+  paintHistoryButtons()
+}
+
+function encodePlant(value: Plant) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value))
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 const presetRows = catalogue.map((specimen, i) => ({ id: `preset-${i}`, plant: specimen }))
@@ -288,7 +477,10 @@ function renderLibrary() {
     ${collection.plants.map(item => `<span class="tray-token">
       <button type="button" class="tray-main" data-tray-saved="${esc(item.id)}" aria-pressed="${selected === item.id}"><span class="row-swatch" style="--specimen:${item.plant.leaf}">${icon('leaf')}</span><span><strong>${esc(item.plant.name)}</strong><small>saved</small></span></button>
       <button type="button" class="row-action tray-delete" data-tray-delete="${esc(item.id)}" aria-label="Remove ${esc(item.plant.name)}" title="Remove">${icon('trash-2')}</button></span>`).join('')}
-    ${collection.forests.map(item => `<button type="button" class="tray-token" data-tray-forest="${esc(item.id)}" aria-pressed="${selectedForest === item.id}"><span class="row-swatch">${icon('trees')}</span><span><strong>${esc(item.name)}</strong><small>${item.placements.length} placed</small></span></button>`).join('')}
+    ${collection.forests.map(item => `<span class="tray-token">
+      <button type="button" class="tray-main" data-tray-forest="${esc(item.id)}" aria-pressed="${selectedForest === item.id}"><span class="row-swatch">${icon('trees')}</span><span><strong>${esc(item.name)}</strong><small>${item.placements.length} placed · ${item.settings?.placement === 'manual' ? 'manual' : 'random'}</small></span></button>
+      <button type="button" class="row-action tray-delete" data-tray-forest-delete="${esc(item.id)}" aria-label="Remove ${esc(item.name)}" title="Remove forest">${icon('trash-2')}</button></span>`).join('')}
+    <button type="button" class="tray-token danger" data-clear-saved title="Remove all saved plants and forests, clear the session, and return to the English Oak">${icon('trash-2')}<span><strong>Clear saved</strong><small>${collection.plants.length + collection.forests.length ? `${collection.plants.length} plants · ${collection.forests.length} forests` : 'reset workspace'}</small></span></button>
     ${mode === 'forest' && brush ? `<span class="tray-token tray-brush"><span><strong>${esc(brush.name)}</strong><small>brush</small></span><span class="action-row"><button class="secondary" type="button" id="save-brush">${icon('bookmark')} Save</button><button class="secondary" type="button" id="edit-brush">${icon('pencil')} Edit</button><button class="secondary" type="button" id="plant-brush">${icon('crosshair')} ${placing ? 'Stop' : 'Place'}</button></span></span>` : ''}`
   tray.scrollLeft = scroll
   queueThumbs()
@@ -320,6 +512,7 @@ function renderForm() {
   return fieldset('structure', 'Structure', `
     ${select('growth.architecture', 'Architecture', g.architecture, [...architectures])}
     <div class="sliders">
+      ${slider('plant.size', 'Overall size', plant.size ?? 1, .2, 3, .01, ' ×', 2)}
       ${slider('plant.height', 'Height', plant.height, .06, 40, .01, ' m', 2)}
       ${slider('plant.spread', 'Spread', plant.spread, .06, 24, .01, ' m', 2)}
       ${slider('plant.trunk', 'Stem thickness', plant.trunk, .005, 3.5, .005, ' m', 3)}
@@ -378,6 +571,9 @@ function renderDistribution() {
   return fieldset('distribution', 'Population', `
     ${select('forest.source', 'Source', forest.source, [['presets', 'Presets'], ['saved', 'Saved plants'], ['wild', 'Procedural set']])}
     ${select('forest.placement', 'Planting', forest.placement, [['random', 'Habitat distribution'], ['manual', 'Manual only']])}
+    <p class="hint-note">${forest.placement === 'manual'
+      ? 'Manual only: just your placed specimens grow here, plus terrain and grass.'
+      : 'Habitat distribution: seeded wild trees stream in around the camera as you move, chosen by canopy, moisture, and elevation.'}</p>
     <div class="sliders">
       ${slider('forest.count', forest.source === 'wild' ? 'Generated varieties' : 'Population density', forest.count, 1, 145, 1)}
       ${forest.source === 'wild' ? slider('forest.population', 'Population density', forest.population, 1, 145, 1) : ''}
@@ -385,7 +581,12 @@ function renderDistribution() {
       ${slider('forest.spacing', 'Minimum spacing', forest.spacing, 1.3, 15, .1, ' m', 1)}
       ${slider('forest.variation', 'Scale variation', forest.variation, 0, 100, 1, '%')}
     </div>
-    <div class="action-row"><button class="secondary" type="button" id="new-wild">${icon('shuffle')} Generate wild set</button></div>`)
+    <div class="action-row"><button class="secondary" type="button" id="new-wild">${icon('shuffle')} Generate wild set</button></div>
+    <div class="action-row">
+      <button class="secondary" type="button" id="new-random-forest">${icon('dices')} New random forest</button>
+      <button class="secondary" type="button" id="new-placed-forest">${icon('crosshair')} New placed forest</button>
+    </div>
+    <p class="hint-note">Start random-only, or start placed-only and click ground to plant. Press Save (top) any time to snapshot this forest as a new tray entry.</p>`)
     + fieldset('mix', 'Species mix', `<div class="sliders">
       ${slider('forest.canopy', 'Canopy trees', forest.canopy, 0, 100, 1, '%')}
       ${slider('forest.fungi', 'Fungi', forest.fungi, 0, 100, 1, '%')}
@@ -404,7 +605,8 @@ function renderEnvironment() {
     <div class="sliders">${slider('scene.fog', 'Volumetric fog', environment.fog, 0, 100, 1, '%')}
     ${slider('scene.grass', 'Grass density', environment.grass, 0, 100, 1, '%')}
     ${slider('scene.wind', 'Wind', environment.wind, 0, 100, 1, '%')}</div>
-    ${check('scene.wildlife', 'Birds and butterflies', environment.wildlife)}`)
+    ${check('scene.wildlife', 'Birds and butterflies', environment.wildlife)}
+    ${mode === 'studio' ? `${check('scene.neighbor', 'Neighbor tree (shade)', environment.neighbor ?? false)}<div class="sliders">${slider('scene.shade', 'Shade strength', environment.shade ?? 55, 0, 100, 1, '%')}${slider('scene.slope', 'Ground slope', environment.slope ?? 0, 0, 100, 1, '%')}</div>` : ''}`)
     + fieldset('lighting', 'Light', `
       <div class="sliders">${slider('light.intensity', 'Sun', lighting.intensity, 0, 6, .1, '', 1)}
       ${slider('light.ambient', 'Ambient', lighting.ambient, 0, 4, .1, '', 1)}
@@ -419,7 +621,7 @@ function renderEditor(preserve = false) {
   const open = new Map([...el.querySelectorAll<HTMLDetailsElement>('details')].map(detail => [detail.dataset.section, detail.open]))
   el.innerHTML = mode === 'studio'
     ? renderForm() + renderOrgans() + renderEnvironment()
-      + `<div class="inspector-tools">${iconButton('Foliage', 'foliage', 'leaf', foliage)}${iconButton('Guides', 'guides', 'grid-3x3', guides)}${iconButton('Reset plant', 'reset', 'undo-2')}</div>`
+      + `<div class="inspector-tools">${iconButton('Foliage', 'foliage', 'leaf', foliage)}${iconButton('Guides', 'guides', 'grid-3x3', guides)}${iconButton('Scale witness (1.7 m)', 'witness', 'person-standing', witnessOn)}${iconButton('Reset plant', 'reset', 'undo-2')}</div>`
     : renderDistribution() + renderEnvironment()
       + `<div class="inspector-tools">${button(placing ? 'Stop placing' : 'Place plant', 'place', 'crosshair')}${iconButton('Reset woodland', 'reset', 'undo-2')}</div>`
   if (preserve) {
@@ -436,10 +638,16 @@ function renderEditor(preserve = false) {
 }
 
 function refreshButtons() {
-  document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(el =>
-    el.setAttribute('aria-pressed', String(el.dataset.mode === mode)))
-  byId('top-action').querySelector('span')!.textContent = mode === 'studio' ? 'Save plant' : 'Save forest'
+  document.querySelectorAll<HTMLButtonElement>('[data-mode], [data-style]').forEach(el =>
+    el.setAttribute('aria-pressed', String(el.dataset.mode === mode || el.dataset.style === style)))
+  byId('top-action').querySelector('span')!.textContent = 'Save'
+  byId('top-action').title = mode === 'studio' ? 'Save plant' : 'Save forest'
   byId('obj-export').hidden = mode === 'forest'
+  byId('share').style.visibility = mode === 'forest' ? 'hidden' : 'visible'
+  const forestOnly = byId<HTMLButtonElement>('forest-only')
+  forestOnly.hidden = mode !== 'forest'
+  forestOnly.setAttribute('aria-pressed', String(forest.placement === 'manual'))
+  paintHistoryButtons()
 }
 
 function draw() {
@@ -460,15 +668,27 @@ function draw() {
     else stage.grove(activePool(), forest, reframe, foliage, placements)
     const tris = stage.stats()
     byId('scene-status').textContent = mode === 'studio'
-      ? `${tris.toLocaleString()} triangles${tris > 750000 ? ' · heavy — drags may stutter, try Realistic' : ''}`
-      : `Spacing ${forest.spacing.toFixed(1)} m`
-    byId('scene-status').classList.toggle('warn', mode === 'studio' && tris > 750000)
+      ? `${fmtTris(tris)} triangles`
+      : `${fmtTris(tris)} triangles · spacing ${forest.spacing.toFixed(1)} m`
+    byId('scene-status').title = mode === 'forest' ? 'Toggle wireframe on the forest trees' : 'View the model as its triangles'
+    const forestOnlyBtn = byId<HTMLButtonElement>('forest-only')
+    forestOnlyBtn.hidden = mode !== 'forest'
+    forestOnlyBtn.setAttribute('aria-pressed', String(forest.placement === 'manual'))
     const studioScene = mode === 'studio' && !part
     byId('growth-ui').hidden = Boolean(part)
     byId('viewport').classList.toggle('is-forest', mode === 'forest')
     if (studioScene) {
       stage.setGrowth(growthT)
-      stage.updateGhost(baseline, compare)
+      stage.setHandlesVisible(handlesOn)
+      const ghostPlant = compareMode === 2
+        ? { ...plant, seed: (plant.seed ^ 0x5bd1e995) >>> 0, env: undefined }
+        : baseline
+      stage.updateGhost(ghostPlant, compareMode > 0, compareMode === 2)
+      const now = performance.now()
+      if (now - lastSessionSave > 800) {
+        lastSessionSave = now
+        try { localStorage.setItem('verdant.session.v1', JSON.stringify(plant)) } catch { /* Session restore is best-effort. */ }
+      }
       const record = selectedRecord()
       if (record) stage.showBranch(record)
       else if (selectedBranchId) selectedBranchId = ''
@@ -514,6 +734,9 @@ function installPlant(specimen: Plant, id = '') {
   isolated = false
   selectedBranchId = ''
   graftKind = ''
+  past = []
+  future = []
+  pendingSnap = undefined
   stopGrowthAnim()
   growthT = 1
   paintGrowthUI()
@@ -540,6 +763,7 @@ function makeOrgan(kind: Organ['kind']): Organ {
   }
 }
 function addOrgan(item: Organ) {
+  pushPast(plantSnap())
   if (!plant.growth && !switchWarned) {
     switchWarned = true
     toast('Components use the composite generator — this legacy preset’s shape may shift.')
@@ -556,6 +780,18 @@ function confirmRemoval(name: string, action: () => void) {
   action()
   toast(`Removed ${name}.`)
 }
+function clearSavedLibrary() {
+  if (!persist({ plants: [], forests: [], organs: collection.organs })) return
+  try { localStorage.removeItem('verdant.session.v1') } catch { /* Nothing to clear. */ }
+  snapshotPool = undefined
+  selectedForest = ''
+  placements = []
+  excluded.clear()
+  if (mode === 'forest') switchMode('studio')
+  installPlant(catalogue[0], 'preset-0')
+  toast('Saved plants and forests cleared — back to the English Oak.')
+}
+
 function openSave(action: NonNullable<typeof saveAction>, name: string) {
   saveAction = action
   if (action.kind === 'plant') {
@@ -572,13 +808,16 @@ function openSave(action: NonNullable<typeof saveAction>, name: string) {
     if (!persist({ ...collection, organs: [...collection.organs, entry] })) return
     toast(`Saved component ${entry.name}.`)
   } else {
-    const previous = collection.forests.find(entry => entry.id === selectedForest)
+    // Every Save snapshots a new forest; forests are never overwritten.
+    let n = collection.forests.length + 1
+    let forestName = `Woodland ${n}`
+    while (collection.forests.some(entry => entry.name === forestName)) forestName = `Woodland ${++n}`
     const entry = {
-      id: previous?.id ?? uid(), name: previous?.name ?? name, mode: 'forest' as const,
+      id: uid(), name: forestName, mode: 'forest' as const,
       settings: clone(forest), plants: clone(activePool()), placements: clone(placements),
       environment: clone(environment), lighting: clone(lighting), style,
     }
-    if (!persist({ ...collection, forests: [...collection.forests.filter(f => f.id !== entry.id), entry] })) return
+    if (!persist({ ...collection, forests: [...collection.forests, entry] })) return
     selectedForest = entry.id
     toast(`Saved ${entry.name} to the tray.`)
   }
@@ -602,7 +841,11 @@ function loadForest(id: string) {
   sync(true)
 }
 function reseed() {
-  if (mode === 'studio') plant.seed = seed()
+  if (mode === 'studio') {
+    pushPast(plantSnap())
+    if (resetOnNew) { clearUserMods(); toast('Branch bends and grafts discarded for the new seed.') }
+    plant.seed = seed()
+  }
   else {
     forest.seed = seed()
     snapshotPool = undefined
@@ -618,6 +861,8 @@ function establishStage() {
   }
 }
 establishStage()
+renderThemeMenu()
+try { applyTheme(localStorage.getItem('verdant.theme') || 'verdant', false) } catch { applyTheme('verdant', false) }
 sync(true)
 
 byId('parts-tray').addEventListener('scroll', queueThumbs, { passive: true })
@@ -698,6 +943,7 @@ function editInput(input: HTMLInputElement | HTMLSelectElement) {
   }
   if (group === 'scene') {
     Object.assign(environment, { [prop]: value })
+    if (prop === 'wind') audio.setWindLevel(Number(value) / 100)
     if (prop === 'sky') {
       if (value === 'Dawn') Object.assign(lighting, { elevation: 13, azimuth: -38, tone: '#ffd6a1' })
       else if (value === 'Night') Object.assign(lighting, { elevation: 32, azimuth: -18, tone: '#b0c4ff' })
@@ -779,14 +1025,79 @@ byId<HTMLInputElement>('growth-scrub').addEventListener('input', event => {
   stage?.setGrowth(growthT)
   paintGrowthUI()
 })
+// Editing history: capture state when a control gesture begins, commit it when the control commits.
+{
+  const box = byId('inspector-content')
+  box.addEventListener('pointerdown', () => { pendingSnap = plantSnap() })
+  box.addEventListener('focusin', () => { pendingSnap ??= plantSnap() })
+  box.addEventListener('change', () => {
+    if (pendingSnap && pendingSnap !== plantSnap()) pushPast(pendingSnap)
+    pendingSnap = undefined
+  })
+  // Show the data: hovering a control lights up the branches it governs.
+  const highlightFor = (key: string | undefined) => {
+    if (!stage || !key) return
+    const all = stage.branches().filter(record => record.index >= 0)
+    const trunk = stage.branches().find(record => record.id === 'trunk')
+    let records: BranchRecord[] = []
+    if (key.startsWith('organ.')) {
+      const organ = plant.organs?.find(item => item.id === selectedOrgan)
+      records = organ?.branch !== undefined ? all.filter(record => record.index === organ.branch) : all
+    } else if (key === 'growth.roots' || key === 'plant.trunk') records = trunk ? [trunk] : []
+    else if (key.startsWith('plant.') || key.startsWith('growth.')) records = all
+    stage.showHighlight(records)
+  }
+  const keyOf = (event: Event) => (event.target as HTMLElement).closest<HTMLElement>('[data-key]')?.dataset.key
+  box.addEventListener('pointerover', event => highlightFor(keyOf(event)))
+  box.addEventListener('focusin', event => highlightFor(keyOf(event)))
+  box.addEventListener('pointerleave', () => stage?.showHighlight([]))
+  box.addEventListener('focusout', event => {
+    if (!box.contains(event.relatedTarget as Node | null)) stage?.showHighlight([])
+  })
+}
+byId<HTMLCanvasElement>('branch-graph').addEventListener('click', event => {
+  if (!stage) return
+  const canvas = event.currentTarget as HTMLCanvasElement
+  const rect = canvas.getBoundingClientRect()
+  const born = (event.clientX - rect.left) / rect.width
+  let best: BranchRecord | undefined
+  let bestDist = Infinity
+  for (const record of stage.branches()) {
+    const dist = Math.abs(record.born - born)
+    if (dist < bestDist) { bestDist = dist; best = record }
+  }
+  if (best) {
+    selectedBranchId = best.id
+    stage.showBranch(best)
+    renderBranchChip()
+  }
+})
+{
+  const toggle = byId<HTMLInputElement>('reset-on-new')
+  toggle.checked = resetOnNew
+  toggle.addEventListener('change', () => {
+    resetOnNew = toggle.checked
+    try { localStorage.setItem('verdant.reset-on-new', resetOnNew ? '1' : '0') } catch { /* Session preference still works. */ }
+  })
+}
+// Forest tiles stream in over several frames; keep the triangle count from going stale at "0".
+window.setInterval(() => {
+  if (mode === 'forest' && stage && !document.hidden) {
+    byId('scene-status').textContent = `${fmtTris(stage.stats())} triangles · spacing ${forest.spacing.toFixed(1)} m`
+  }
+}, 600)
 byId<HTMLInputElement>('seed').addEventListener('change', event => {
   const value = (Number((event.currentTarget as HTMLInputElement).value) || 0) >>> 0
-  if (mode === 'studio') plant.seed = value
+  if (mode === 'studio') {
+    pushPast(plantSnap())
+    if (resetOnNew) clearUserMods()
+    plant.seed = value
+  }
   else { forest.seed = value; snapshotPool = undefined; renderLibrary() }
   schedule()
 })
 
-async function download(format: 'png' | 'glb' | 'obj') {
+async function download(format: 'png' | 'strip' | 'glb' | 'obj') {
   byId<HTMLDetailsElement>('export-menu').open = false
   if (busy || !stage) return
   if (nextFrame) { cancelAnimationFrame(nextFrame); draw() }
@@ -795,11 +1106,13 @@ async function download(format: 'png' | 'glb' | 'obj') {
   busy = true
   toast(`Preparing ${format.toUpperCase()}…`)
   try {
-    const file = format === 'png' ? await stage.renderImage() : await stage.exportObject(format)
+    const file = format === 'png' ? await stage.renderImage()
+      : format === 'strip' ? await stage.renderGrowthStrip()
+      : await stage.exportObject(format)
     const url = URL.createObjectURL(file)
     const link = document.createElement('a')
     link.href = url
-    link.download = `${name}-${id}-${style}.${format}`
+    link.download = `${name}-${id}-${style}.${format === 'strip' ? 'png' : format}`
     document.body.append(link)
     link.click()
     link.remove()
@@ -815,12 +1128,22 @@ document.addEventListener('click', event => {
   const target = event.target as Element
   const menu = byId<HTMLDetailsElement>('export-menu')
   if (!menu.contains(target)) menu.open = false
+  if (!target.closest('.theme-picker')) {
+    byId('theme-menu').hidden = true
+    byId('theme-toggle').setAttribute('aria-pressed', 'false')
+  }
   const el = target.closest<HTMLButtonElement>('button')
   if (!el) return
   if (traySuppressClick) { traySuppressClick = false; return }
   const d = el.dataset
   if (d.mode) switchMode(d.mode as Mode)
-  if (d.export) void download(d.export as 'png' | 'glb' | 'obj')
+  if (d.style) {
+    style = d.style as RenderStyle
+    try { localStorage.setItem('verdant.render-style', style) } catch { /* Session preference still works. */ }
+    refreshButtons(); schedule()
+  }
+  if (d.themePick) applyTheme(d.themePick)
+  if (d.export) void download(d.export as 'png' | 'strip' | 'glb' | 'obj')
   if (d.trayWild) {
     const specimen = wildPlant(seed(), d.trayWild === 'tree' ? 'tree' : 'plant')
     if (mode === 'studio') installPlant(specimen)
@@ -849,7 +1172,17 @@ document.addEventListener('click', event => {
       }
     })
   }
+  if (d.trayForestDelete) {
+    const item = collection.forests.find(entry => entry.id === d.trayForestDelete)
+    if (item) confirmRemoval(item.name, () => {
+      if (persist({ ...collection, forests: collection.forests.filter(entry => entry.id !== item.id) })) {
+        if (selectedForest === item.id) selectedForest = ''
+        renderLibrary(); schedule()
+      }
+    })
+  }
   if (d.trayForest) loadForest(d.trayForest)
+  if (d.clearSaved !== undefined) clearSavedLibrary()
   if (d.graft) {
     graftKind = graftKind === d.graft ? '' : d.graft as Organ['kind']
     renderBranchChip()
@@ -861,9 +1194,61 @@ document.addEventListener('click', event => {
   if (d.removePlacement) { placements = placements.filter(p => p.id !== d.removePlacement); renderEditor(true); schedule() }
   const component = plant.organs?.find(item => item.id === selectedOrgan)
   switch (el.id) {
+    case 'theme-toggle': {
+      const themeMenu = byId('theme-menu')
+      themeMenu.hidden = !themeMenu.hidden
+      el.setAttribute('aria-pressed', String(!themeMenu.hidden))
+      break
+    }
+    case 'forest-only': {
+      forest.placement = forest.placement === 'manual' ? 'random' : 'manual'
+      refreshButtons()
+      renderEditor(true)
+      schedule()
+      toast(forest.placement === 'manual'
+        ? 'Only your placed trees now — wild scatter off.'
+        : 'Wild scatter back on around the camera.')
+      break
+    }
     case 'inspector-toggle': inspectorOpen = !inspectorOpen; renderEditor(true); break
     case 'inspector-close': inspectorOpen = false; renderEditor(true); break
     case 'seed-reroll': reseed(); break
+    case 'handles': setHandles(!handlesOn); break
+    case 'reset-plant': {
+      pushPast(plantSnap())
+      plant = clone(baseline)
+      isolated = false
+      selectedBranchId = ''
+      graftKind = ''
+      renderLibrary()
+      renderEditor(true)
+      schedule(true)
+      toast('Reset to the baseline plant.')
+      break
+    }
+    case 'random-top': {
+      const specimen = wildPlant(seed(), 'tree')
+      if (mode === 'studio') installPlant(specimen)
+      else { brush = specimen; selected = ''; renderLibrary(); toast(`${specimen.name} ready — Place, then click the ground.`) }
+      break
+    }
+    case 'undo': undoPlant(); break
+    case 'redo': redoPlant(); break
+    case 'witness':
+      witnessOn = !witnessOn
+      stage?.setWitness(witnessOn)
+      el.setAttribute('aria-pressed', String(witnessOn))
+      break
+    case 'share': {
+      const url = `${location.origin}${location.pathname}#p=${encodePlant(plant)}`
+      history.replaceState(null, '', url)
+      if (navigator.clipboard) {
+        void navigator.clipboard.writeText(url)
+          .then(() => toast('Link copied — this exact tree is encoded in the URL.'))
+          .catch(() => toast('The tree link is in the address bar.'))
+      } else toast('The tree link is in the address bar.')
+      break
+    }
     case 'add-color':
       plant.palette = [...(plant.palette ?? []), '#bb9564']
       renderEditor(true); schedule()
@@ -881,6 +1266,26 @@ document.addEventListener('click', event => {
       break
     case 'random-tree': case 'random-plant': installPlant(wildPlant(seed(), el.id === 'random-tree' ? 'tree' : 'plant')); break
     case 'reroll': reseed(); break
+    case 'new-random-forest':
+      forest = { ...defaultForest, seed: seed(), placement: 'random', source: 'wild' }
+      placements = []
+      snapshotPool = undefined
+      selectedForest = ''
+      excluded.clear()
+      setPlacing(false, false)
+      sync(true)
+      toast('New random forest — wild scatter only, nothing placed yet.')
+      break
+    case 'new-placed-forest':
+      forest = { ...defaultForest, seed: seed(), placement: 'manual', source: 'presets' }
+      placements = []
+      snapshotPool = undefined
+      selectedForest = ''
+      excluded.clear()
+      sync(true)
+      setPlacing(true)
+      toast('New placed forest — pick a tray tree, then click the ground to plant it.')
+      break
     case 'new-wild':
       forest = { ...forest, source: 'wild', placement: 'random', seed: seed(), canopy: 100, fungi: 0 }
       selectedForest = ''; snapshotPool = undefined; excluded.clear()
@@ -895,7 +1300,13 @@ document.addEventListener('click', event => {
     case 'stop-place': setPlacing(false); break
     case 'save-brush': if (brush) openSave({ kind: 'plant', plant: brush }, brush.name); break
     case 'edit-brush': if (brush) { const item = clone(brush); switchMode('studio'); installPlant(item) } break
-    case 'compare': compare = !compare; el.setAttribute('aria-pressed', String(compare)); schedule(); break
+    case 'compare': {
+      compareMode = (compareMode + 1) % 3
+      el.setAttribute('aria-pressed', String(compareMode > 0))
+      el.title = ['Compare with original', 'Comparing: baseline ghost', 'Comparing: seed sibling (wireframe)'][compareMode]
+      schedule()
+      break
+    }
     case 'growth-label': growthAnim ? stopGrowthAnim() : playGrowth(); break
     case 'scene-status':
       wireframe = !wireframe
@@ -905,12 +1316,13 @@ document.addEventListener('click', event => {
     case 'branch-close': selectedBranchId = ''; stage?.showBranch(undefined); renderBranchChip(); break
     case 'bend-reset': {
       const record = selectedRecord()
-      if (record && plant.branchMods) { delete plant.branchMods[record.id]; schedule() }
+      if (record && plant.branchMods) { pushPast(plantSnap()); delete plant.branchMods[record.id]; schedule() }
       break
     }
     case 'bend-all': {
       const record = selectedRecord()
       if (record && stage) {
+        pushPast(plantSnap())
         plant.branchMods ??= {}
         for (const branch of stage.branches()) {
           if (branch.index >= 0) plant.branchMods[branch.id] = [...record.offset] as BranchRecord['offset']
@@ -926,6 +1338,7 @@ document.addEventListener('click', event => {
     case 'audio':
       void audio.setEnabled(silent).then(() => {
         silent = !silent; el.setAttribute('aria-pressed', String(!silent)); el.innerHTML = icon(silent ? 'volume-x' : 'volume-2')
+        if (!silent) audio.setWindLevel(environment.wind / 100)
       }).catch(() => toast('Audio is unavailable.'))
       break
   }
@@ -933,44 +1346,127 @@ document.addEventListener('click', event => {
 
 const host = byId('render-host')
 let pointerStart = [0, 0]
+type DragSession =
+  | { type: 'tip'; id: string }
+  | { type: 'param'; kind: string; center: [number, number, number]; startValue: number; axis: [number, number]; ratio: number }
+const activePointers = new Map<number, DragSession>()
+let dragSnapshot: string | undefined
+
+function beginDragSession() {
+  if (!activePointers.size) {
+    dragSnapshot = plantSnap()
+    stage?.setPreviewDetail(.35)
+    stage?.setControlsEnabled(false)
+  }
+  draggingBranch = true
+}
+
+function endPointerDrag(pointerId: number) {
+  if (!activePointers.delete(pointerId)) return
+  if (activePointers.size) return
+  draggingBranch = false
+  stage?.setControlsEnabled(true)
+  stage?.setPreviewDetail(1)
+  if (dragSnapshot && dragSnapshot !== plantSnap()) pushPast(dragSnapshot)
+  dragSnapshot = undefined
+  schedule()
+}
+
+function hideHandleHint() {
+  byId('handle-hint').hidden = true
+  host.style.cursor = ''
+}
+
 host.addEventListener('pointerdown', event => {
   pointerStart = [event.clientX, event.clientY]
   if (mode === 'studio' && !isolated && stage) {
-    const tip = stage.tipAt(event.clientX, event.clientY)
+    const viaBud = stage.pickBud(event.clientX, event.clientY)
+    const tip = stage.tipAt(event.clientX, event.clientY) ?? viaBud
     if (tip && tip.index >= 0) {
-      draggingBranch = true
-      dragBranchId = tip.id
-      stage.setControlsEnabled(false)
+      beginDragSession()
+      activePointers.set(event.pointerId, { type: 'tip', id: tip.id })
+      selectedBranchId = tip.id
+      if (viaBud) stage.showBranch(tip)
+      renderBranchChip()
+      event.stopPropagation()
+      host.setPointerCapture(event.pointerId)
+      return
+    }
+    const handle = stage.pickParamHandle(event.clientX, event.clientY)
+    if (handle) {
+      beginDragSession()
+      activePointers.set(event.pointerId, { type: 'param', kind: handle.kind, center: handle.point, startValue: handle.startValue, axis: handle.axis, ratio: handle.ratio })
       event.stopPropagation()
       host.setPointerCapture(event.pointerId)
     }
   }
 }, { capture: true })
+
 host.addEventListener('pointermove', event => {
   if (placing && !event.buttons) stage?.showPlacement(stage.groundPoint(event.clientX, event.clientY))
-  if (draggingBranch && stage) {
-    const record = stage.branchById(dragBranchId)
-    if (!record) return
-    const target = stage.dragTipPoint(event.clientX, event.clientY, record)
+  const session = activePointers.get(event.pointerId)
+  if (session && stage) {
+    if (session.type === 'tip') {
+      const record = stage.branchById(session.id)
+      if (!record) return
+      const target = stage.dragTipPoint(event.clientX, event.clientY, record)
+      if (!target) return
+      const offset: [number, number, number] = [
+        record.offset[0] + target.x - record.tip[0],
+        record.offset[1] + target.y - record.tip[1],
+        record.offset[2] + target.z - record.tip[2],
+      ]
+      plant.branchMods = { ...(plant.branchMods ?? {}), [record.id]: offset }
+      schedule()
+      return
+    }
+    const target = stage.dragLocalPoint(event.clientX, event.clientY, session.center)
     if (!target) return
-    const offset: [number, number, number] = [
-      record.offset[0] + target.x - record.tip[0],
-      record.offset[1] + target.y - record.tip[1],
-      record.offset[2] + target.z - record.tip[2],
-    ]
-    plant.branchMods = { ...(plant.branchMods ?? {}), [record.id]: offset }
+    if (session.kind === 'top') {
+      plant.height = Math.min(40, Math.max(.06, session.startValue * target.y / Math.max(.01, session.center[1])))
+    } else if (session.kind === 'crown') {
+      const radial = Math.hypot(target.x, target.z)
+      const startRadial = Math.max(.001, Math.hypot(session.center[0], session.center[2]))
+      plant.spread = Math.min(24, Math.max(.06, session.startValue * radial / startRadial))
+    } else if (session.kind === 'size') {
+      const radial = Math.hypot(target.x, target.z)
+      const startRadial = Math.max(.001, Math.hypot(session.center[0], session.center[2]))
+      plant.size = Math.min(3, Math.max(.2, session.startValue * radial / startRadial))
+    } else {
+      const dist = Math.hypot(target.x - session.axis[0], target.z - session.axis[1])
+      plant.trunk = Math.min(3.5, Math.max(.005, dist / Math.max(.01, session.ratio)))
+    }
     schedule()
+    return
+  }
+  if (mode === 'studio' && !isolated && stage && event.pointerType === 'mouse' && !event.buttons) {
+    const hint = byId('handle-hint')
+    const handle = stage.pickParamHandle(event.clientX, event.clientY)
+    if (handle) {
+      host.style.cursor = handle.kind === 'top' ? 'ns-resize' : handle.kind === 'size' ? 'nwse-resize' : 'ew-resize'
+      hint.textContent = handle.kind === 'top'
+        ? `Height — drag · now ${plant.height.toFixed(2)} m`
+        : handle.kind === 'crown'
+          ? `Spread — drag · now ${plant.spread.toFixed(2)} m`
+          : handle.kind === 'size'
+            ? `Overall size — drag · now ${(plant.size ?? 1).toFixed(2)}×`
+            : `Stem thickness — drag · now ${plant.trunk.toFixed(3)} m`
+      hint.hidden = false
+      return
+    }
+    const bud = stage.pickBud(event.clientX, event.clientY)
+    if (bud) {
+      host.style.cursor = 'grab'
+      hint.textContent = `${bud.label} — drag to bend, click to inspect`
+      hint.hidden = false
+      return
+    }
+    hideHandleHint()
   }
 })
-function endTipDrag() {
-  if (!draggingBranch) return
-  draggingBranch = false
-  dragBranchId = ''
-  stage?.setControlsEnabled(true)
-  schedule()
-}
-host.addEventListener('pointerup', endTipDrag)
-host.addEventListener('pointercancel', endTipDrag)
+host.addEventListener('pointerup', event => endPointerDrag(event.pointerId))
+host.addEventListener('pointercancel', event => endPointerDrag(event.pointerId))
+host.addEventListener('pointerleave', () => { stage?.showPlacement(null); hideHandleHint() })
 host.addEventListener('pointerleave', () => stage?.showPlacement(null))
 
 function graftOnto(record: BranchRecord) {
@@ -993,7 +1489,7 @@ function graftOnto(record: BranchRecord) {
 host.addEventListener('click', event => {
   if (mode === 'studio') {
     if (isolated || draggingBranch || Math.hypot(pointerStart[0] - event.clientX, pointerStart[1] - event.clientY) > 6) return
-    const record = stage?.pickBranch(event.clientX, event.clientY)
+    const record = stage?.pickBud(event.clientX, event.clientY) ?? stage?.pickBranch(event.clientX, event.clientY)
     if (graftKind) {
       if (record) graftOnto(record)
       else toast('Click a branch to graft there — Esc closes the chip only when no graft is chosen.')
@@ -1001,6 +1497,7 @@ host.addEventListener('click', event => {
     }
     selectedBranchId = record?.id ?? ''
     stage?.showBranch(record)
+    stage?.showHighlight([])
     if (record?.id === 'trunk') { inspectorOpen = true; renderEditor(true) }
     renderBranchChip()
     return
@@ -1023,6 +1520,22 @@ host.addEventListener('click', event => {
 })
 const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'BracketLeft', 'BracketRight'])
 document.addEventListener('keydown', event => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+    const target = event.target as HTMLElement | null
+    const typing = Boolean(target?.closest('textarea,[contenteditable]')) ||
+      (target instanceof HTMLInputElement && target.type !== 'range') ||
+      target instanceof HTMLTextAreaElement
+    if (!typing) {
+      event.preventDefault()
+      if (event.shiftKey) redoPlant(); else undoPlant()
+      return
+    }
+  }
+  if (event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const target = event.target as HTMLElement | null
+    const typing = Boolean(target?.closest('input,textarea,select,[contenteditable]'))
+    if (!typing && mode === 'studio') { setHandles(!handlesOn); return }
+  }
   if (event.key === 'Escape') {
     const menu = byId<HTMLDetailsElement>('export-menu')
     if (menu.open) { menu.open = false; menu.querySelector('summary')!.focus() }

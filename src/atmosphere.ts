@@ -346,6 +346,14 @@ export class ForestAudio {
   private breeze?: AudioBufferSourceNode
   private timer = 0
   private playing = false
+  private level = .19
+
+  setWindLevel(value: number) {
+    this.level = Math.min(1, Math.max(0, value))
+    if (this.playing && this.context && this.gain) {
+      this.gain.gain.setTargetAtTime(.02 + this.level * .17, this.context.currentTime, .3)
+    }
+  }
 
   async setEnabled(enabled: boolean) {
     this.playing = enabled
@@ -378,7 +386,7 @@ export class ForestAudio {
     }
     await context.resume()
     if (!this.playing || !this.gain) return
-    this.gain.gain.setTargetAtTime(.11, context.currentTime, .25)
+    this.gain.gain.setTargetAtTime(.02 + this.level * .17, context.currentTime, .25)
     window.clearTimeout(this.timer)
     this.timer = window.setTimeout(() => this.chirp(), 480)
   }

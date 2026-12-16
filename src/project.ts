@@ -13,6 +13,11 @@ export interface Environment {
   wind: number
   grass: number
   wildlife: boolean
+  /** Studio only: a neighboring tree shades the specimen and reshapes its growth. */
+  neighbor?: boolean
+  shade?: number
+  /** Studio only: tilt of the island ground, 0-100. */
+  slope?: number
 }
 export interface ForestSettings {
   seed: number
@@ -53,9 +58,11 @@ export interface Collection {
 
 export const studioEnvironment: Environment = {
   sky: 'Studio', ground: 'Island', skyTint: '#ffffff', groundTint: '#56613b', fog: 0, wind: 19, grass: 64, wildlife: false,
+  neighbor: false, shade: 55, slope: 0,
 }
 export const woodlandEnvironment: Environment = {
   sky: 'Daylight', ground: 'Field', skyTint: '#ffffff', groundTint: '#627345', fog: 14, wind: 36, grass: 100, wildlife: true,
+  neighbor: false, shade: 55, slope: 0,
 }
 export const defaultForest: ForestSettings = {
   seed: 66231, count: 50, population: 50, variation: 35, spacing: 3.8, coverage: 100, canopy: 72, fungi: 8, placement: 'random', source: 'presets',
