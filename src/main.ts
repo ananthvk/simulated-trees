@@ -558,7 +558,15 @@ function editInput(input: HTMLInputElement | HTMLSelectElement) {
     if (plant.palette) plant.palette[Number(prop)] = String(value)
   } else if (group === 'forest') {
     Object.assign(forest, { [prop]: value })
-    if (prop === 'canopy' || prop === 'fungi') byId('understory-ratio').textContent = `Understory ${Math.max(0, 100 - forest.canopy - forest.fungi)}%`
+    if (prop === 'canopy' || prop === 'fungi') {
+      const other = prop === 'canopy' ? 'fungi' : 'canopy'
+      forest[other] = Math.min(forest[other], 100 - forest[prop])
+      const control = byId<HTMLInputElement>(`control-forest.${other}`)
+      control.value = String(forest[other])
+      control.style.setProperty('--progress', `${forest[other]}%`)
+      byId(`value-forest.${other}`).textContent = `${forest[other]}%`
+      byId('understory-ratio').textContent = `Understory ${100 - forest.canopy - forest.fungi}%`
+    }
     if (['source', 'canopy', 'fungi', 'count'].includes(prop)) snapshotPool = undefined
     if (prop === 'source') {
       excluded.clear()
