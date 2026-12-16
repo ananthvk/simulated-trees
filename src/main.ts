@@ -1,645 +1,773 @@
 import './style.css'
-import { Color, SRGBColorSpace } from 'three'
+import { catalogue, botanicalNames, category, wildPlant } from './catalogue'
+import { architectures, bladeShapes, growthOf, random, species } from './plants'
+import type { Growth, Organ, Plant, RenderStyle } from './plants'
 import { defaultLighting, Stage, thumbnail } from './stage'
-import type { Forest } from './stage'
-import { presets, random, species } from './plants'
-import type { Form, Plant, RenderStyle } from './plants'
+import { ForestAudio } from './atmosphere'
+import { defaultForest, exploreEnvironment, readCollection, seed, studioEnvironment, uid, writeCollection } from './project'
+import type { Mode, Placement, SavedPlant } from './project'
 
-const icons = import.meta.glob<string>(
-  '../node_modules/lucide-static/icons/{sprout,trees,leaf,bookmark,dices,sliders-horizontal,focus,rotate-3d,move,mouse,expand,grid-3x3,check,plus,x,undo-2,sun,trash-2,palette,mouse-pointer-2,shuffle,download,image,box}.svg',
-  { eager: true, query: '?raw', import: 'default' },
-)
+const icons = import.meta.glob<string>('../node_modules/lucide-static/icons/{sprout,trees,leaf,bookmark,dices,sliders-horizontal,focus,rotate-3d,move,mouse,expand,grid-3x3,check,plus,x,undo-2,sun,trash-2,palette,mouse-pointer-2,shuffle,download,image,box,volume-2,volume-x,wind,folder,search,crosshair,flower-2,layers,copy,pencil,eye}.svg', { eager: true, query: '?raw', import: 'default' })
 const icon = (name: string) => (icons[`../node_modules/lucide-static/icons/${name}.svg`] ?? '').replace('<svg', '<svg aria-hidden="true" focusable="false"')
 const byId = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E
 const esc = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
-const randomSeed = () => Math.floor(10000 + Math.random() * 89999)
+const button = (text: string, key: string, glyph: string, cls = 'secondary') => `<button type="button" class="${cls}" id="${key}">${icon(glyph)}<span>${text}</span></button>`
+const iconButton = (text: string, key: string, glyph: string, pressed?: boolean) => `<button type="button" class="icon-button" id="${key}" title="${text}" aria-label="${text}" ${pressed === undefined ? '' : `aria-pressed="${pressed}"`}>${icon(glyph)}</button>`
+const clone = <T,>(value: T): T => structuredClone(value)
 
-type SavedPlant = { id: string; plant: Plant }
-type Mode = 'studio' | 'forest'
-type SettingsTab = 'shape' | 'color' | 'light'
-type GeometryKey = 'height' | 'spread' | 'branches' | 'density' | 'trunk'
-type Filter = 'All' | 'Trees' | 'Plants' | 'Grass' | 'Flowers'
-const STORAGE = 'verdant.specimens.v1'
-const STYLE_STORAGE = 'verdant.render-style'
-let saved: SavedPlant[] = []
-try {
-  const stored = JSON.parse(localStorage.getItem(STORAGE) ?? '[]')
-  if (Array.isArray(stored)) saved = stored.filter(entry => typeof entry?.id === 'string' && typeof entry?.plant?.name === 'string' && Object.hasOwn(species, entry.plant.form))
-} catch { /* The session can still use its library when storage is disabled. */ }
-
-let selected = 'oak'
-let plant = { ...presets[0] }
-let originalPlant = { ...plant }
-let lighting = { ...defaultLighting }
-const defaultForest: Forest = { count: 36, radius: 14, variation: 45, seed: 66231, placement: 'even' }
-let forest = { ...defaultForest }
-const forestSources = new Set(saved.map(entry => entry.id))
+let collection = readCollection()
 let mode: Mode = 'studio'
-let library: 'presets' | 'saved' = 'presets'
-let category: Filter = 'All'
-let tab: SettingsTab = 'shape'
-let orbit = false
-let grid = true
-let foliage = true
+let plant = clone(catalogue[0])
+let baseline = clone(plant)
+let selected = 'preset-0'
+let library = 'presets'
+let filter = 'All'
+let query = ''
+let editor = 'form'
 let style: RenderStyle = 'poly'
 try {
-  if (localStorage.getItem(STYLE_STORAGE) === 'realistic') style = 'realistic'
-} catch { /* Rendering settings are still available for this session. */ }
+  const prior = localStorage.getItem('verdant.render-style')
+  if (prior === 'realistic' || prior === 'ultra') style = prior
+} catch { /* The current session can still change the render style. */ }
+let lighting = { ...defaultLighting }
+let environment = clone(studioEnvironment)
+let otherEnvironment = clone(exploreEnvironment)
+let forest = { ...defaultForest }
+let snapshotPool: Plant[] | undefined
+let generated: SavedPlant[] = []
+let generatedKey = ''
+let selectedForest = ''
+let placements: Placement[] = []
+const excluded = new Set<string>()
+let brush: Plant | undefined
+let placing = false
+let selectedOrgan = ''
+let isolated = false
+let foliage = true
+let guides = true
+let orbit = false
+let motion = !matchMedia('(prefers-reduced-motion: reduce)').matches
+let silent = true
+const audio = new ForestAudio()
 let stage: Stage | undefined
-let updateFrame = 0
-let needsReframe = false
-let toastTimeout = 0
-let deleteId = ''
-let exporting = false
-
+let nextFrame = 0
+let reframe = false
+let sceneDirty = true
+let thumbFrame = 0
+let toastTimer = 0
+let saveAction: { kind: 'plant'; plant: Plant } | { kind: 'forest' } | { kind: 'organ'; organ: Organ } | undefined
+let busy = false
 const thumbs = new Map<string, string>()
-const tints: Record<Form, string> = {
-  oak: '#30392c', pine: '#2a382f', cherry: '#3a302e',
-  fern: '#2d382a', grass: '#36392d', daisy: '#3a372e', wild: '#2e382e',
-}
 
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
-  <header class="topbar">
-    <a class="brand" href="./" aria-label="Verdant home">
-      <span class="brand-mark">${icon('sprout')}</span>
-      <strong>Verdant<span class="brand-period">.</span></strong>
-    </a>
-    <div class="top-switches">
-      <nav class="modes" aria-label="Workspace">
-        <button type="button" data-mode="studio" aria-pressed="true">${icon('sprout')} <span>Plant Studio</span></button>
-        <button type="button" data-mode="forest" aria-pressed="false">${icon('trees')} <span>Forest Mode</span></button>
-      </nav>
-      <div class="render-switch" role="group" aria-label="Render style">
-        <button type="button" data-style="poly" aria-pressed="${style === 'poly'}">Low Poly</button>
-        <button type="button" data-style="realistic" aria-pressed="${style === 'realistic'}">Realistic</button>
-      </div>
+<header class="topbar">
+  <a class="brand" href="./" aria-label="Verdant home"><span class="brand-mark">${icon('sprout')}</span><strong>Verdant<span class="brand-period">.</span></strong></a>
+  <div class="top-switches">
+    <nav class="modes" aria-label="Workspace">
+      <button type="button" data-mode="studio" aria-pressed="true">${icon('sprout')}<span>Plant Studio</span></button>
+      <button type="button" data-mode="forest" aria-pressed="false">${icon('trees')}<span>Forest</span></button>
+    </nav>
+    <div class="render-switch" role="group" aria-label="Render style">
+      <button type="button" data-style="poly">Low Poly</button><button type="button" data-style="realistic">Realistic</button><button type="button" data-style="ultra">Ultra</button>
     </div>
-    <div class="top-actions">
-      <details class="export-menu" id="export-menu">
-        <summary class="secondary" aria-label="Export">${icon('download')} <span>Export</span></summary>
-        <div class="export-options">
-          <button type="button" data-export="png">${icon('image')} <span>Save render</span><small>PNG</small></button>
-          <button type="button" data-export="glb">${icon('box')} <span>Save 3D object</span><small>GLB</small></button>
-          <button type="button" data-export="obj" id="obj-export">${icon('box')} <span>Save as Wavefront</span><small>OBJ</small></button>
-        </div>
-      </details>
-      <button type="button" class="primary top-action" id="top-action">${icon('bookmark')} <span>Save plant</span></button>
+  </div>
+  <div class="top-actions">
+    <details class="export-menu" id="export-menu">
+      <summary class="secondary" aria-label="Export">${icon('download')}<span>Export</span></summary>
+      <div class="export-options">
+        <button type="button" data-export="png">${icon('image')}<span>Save render</span><small>PNG</small></button>
+        <button type="button" data-export="glb">${icon('box')}<span>Save 3D object</span><small>GLB</small></button>
+        <button type="button" data-export="obj" id="obj-export">${icon('box')}<span>Save as Wavefront</span><small>OBJ</small></button>
+      </div>
+    </details>
+    ${button('Save plant', 'top-action', 'bookmark', 'primary top-action')}
+  </div>
+</header>
+<main class="workspace">
+  <aside class="library panel" aria-labelledby="library-title">
+    <div class="panel-heading"><h2 id="library-title">Library</h2></div>
+    <div class="library-switch" id="library-tabs"></div>
+    <div class="library-search" id="library-search"><label class="search-field">${icon('search')}<input id="search" type="search" placeholder="Search plants" aria-label="Search library"></label></div>
+    <div id="library-content"></div>
+    <div id="library-selection" class="library-note" hidden></div>
+  </aside>
+  <section class="viewport" id="viewport" aria-label="3D viewport">
+    <div id="render-host"></div>
+    <div class="viewport-heading"><h1 id="scene-title">English Oak</h1><p id="scene-subtitle"></p></div>
+    <div class="viewport-actions">
+      ${iconButton('Sound', 'audio', 'volume-x', false)}
+      ${iconButton('Scene animation', 'motion', 'wind', motion)}
+      ${iconButton('Foliage', 'foliage', 'leaf', true)}
+      ${iconButton('Guides', 'guides', 'grid-3x3', true)}
+      ${iconButton('Fullscreen', 'fullscreen', 'expand')}
     </div>
-  </header>
-  <main class="workspace">
-    <aside class="library panel" aria-labelledby="library-title">
-      <div class="panel-heading">
-        <h2 id="library-title">Plant library</h2>
-      </div>
-      <div class="library-switch">
-        <button type="button" data-library="presets" aria-pressed="true">Presets</button>
-        <button type="button" data-library="saved" aria-pressed="false">${icon('bookmark')} Saved <span id="saved-count">0</span></button>
-      </div>
-      <div id="library-content"></div>
-    </aside>
-    <section class="viewport" aria-label="3D viewport" id="viewport">
-      <div id="render-host"></div>
-      <div class="viewport-heading">
-        <h1 id="scene-title"></h1>
-        <p id="scene-subtitle"></p>
-      </div>
-      <div class="viewport-actions">
-        <button type="button" class="icon-button" id="foliage-toggle" title="Toggle foliage" aria-label="Toggle foliage" aria-pressed="true">${icon('leaf')}</button>
-        <button type="button" class="icon-button" id="grid-toggle" title="Toggle guides" aria-label="Toggle guides" aria-pressed="true">${icon('grid-3x3')}</button>
-        <button type="button" class="icon-button" id="fullscreen" title="Fullscreen" aria-label="Fullscreen">${icon('expand')}</button>
-      </div>
-      <div id="scene-empty" hidden><strong></strong><button type="button" class="scene-button" data-mode="studio">Open Plant Studio</button></div>
-      <div id="webgl-error" hidden>Enable WebGL 2 to view the 3D scene.</div>
-      <div class="viewport-bottom">
-        <div class="orientation" aria-hidden="true"><span class="axis-y">Y</span><span class="axis-z">Z</span><span class="axis-x">X</span><i></i><i></i><i></i><b></b></div>
-        <div class="scene-tools" aria-label="Camera controls">
-          <button type="button" class="icon-button" id="orbit" title="Auto-orbit" aria-label="Auto-orbit" aria-pressed="false">${icon('rotate-3d')}</button>
-          <span></span>
-          <button type="button" class="icon-button" id="frame" title="Frame scene" aria-label="Frame scene">${icon('focus')}</button>
-        </div>
-      </div>
-    </section>
-    <aside class="settings panel" aria-labelledby="settings-title">
-      <div class="panel-heading">
-        <h2 id="settings-title">Plant settings</h2>
-      </div>
-      <div class="settings-switch" id="settings-switch"></div>
-      <div class="settings-content" id="settings-content"></div>
-      <div class="settings-footer">
-        <button type="button" class="secondary random-specimen" id="random-specimen">${icon('shuffle')} <span>Randomize tree</span></button>
-        <button type="button" class="secondary" id="randomize">${icon('dices')} <span>Randomize seed</span></button>
-        <button type="button" class="secondary reset" id="reset" title="Reset settings" aria-label="Reset settings">${icon('undo-2')}</button>
-      </div>
-    </aside>
-  </main>
-  <footer class="statusbar">
-    <div class="status-scene"><span id="triangles"></span></div>
-    <div class="status-controls"><span>${icon('mouse-pointer-2')} Drag to orbit</span><span>${icon('mouse')} Scroll to zoom</span><span>${icon('move')} Right-drag to pan</span></div>
-    <label class="status-seed" for="seed">SEED <input id="seed" type="number" min="0" max="4294967295" aria-label="Scene seed"></label>
-  </footer>
-  <div id="toast" role="status" hidden></div>
-  <dialog id="save-dialog">
-    <form id="save-form">
-      <div class="dialog-title"><h2>Save specimen</h2><button type="button" class="secondary close-dialog" aria-label="Close">${icon('x')}</button></div>
-      <label class="name-label">Plant name<input id="plant-name" maxlength="42" required autocomplete="off"></label>
-      <button type="submit" class="primary">${icon('bookmark')} Save to library</button>
-    </form>
-  </dialog>
-  <dialog id="delete-dialog">
-    <form id="delete-form">
-      <div class="dialog-title"><h2>Remove specimen?</h2><button type="button" class="secondary close-dialog" aria-label="Close">${icon('x')}</button></div>
-      <p id="delete-description"></p>
-      <button type="submit" class="primary">${icon('trash-2')} Remove specimen</button>
-    </form>
-  </dialog>`
+    <div id="webgl-error" hidden>Enable WebGL 2 to view the scene.</div>
+    <div class="viewport-bottom">
+      <div class="orientation" aria-hidden="true"><span class="axis-y">Y</span><span class="axis-z">Z</span><span class="axis-x">X</span><i></i><i></i><i></i><b></b></div>
+      <div class="scene-tools">${iconButton('Place selected plant', 'place-view', 'crosshair', false)}${iconButton('Auto-orbit', 'orbit', 'rotate-3d', false)}${iconButton('Frame scene', 'frame', 'focus')}</div>
+    </div>
+    <div class="viewport-strip" id="placement-hint" hidden role="status">Click the terrain to plant <span></span><button type="button" id="stop-place" aria-label="Stop placing">${icon('x')}</button></div>
+  </section>
+  <aside class="settings panel" aria-labelledby="settings-title">
+    <div class="panel-heading"><h2 id="settings-title">Plant</h2></div>
+    <div class="settings-switch" id="editor-tabs"></div>
+    <div class="settings-content" id="editor"></div>
+    <div class="settings-footer" id="editor-footer"></div>
+  </aside>
+</main>
+<footer class="statusbar">
+  <div class="status-scene"><span id="scene-status"></span></div>
+  <div class="status-controls"><span>${icon('mouse-pointer-2')} Drag to orbit</span><span>${icon('mouse')} Scroll to zoom</span><span>${icon('move')} Right-drag to pan</span></div>
+  <label class="status-seed" for="seed">Seed <input id="seed" type="number" min="0" max="4294967295" aria-label="Scene seed"></label>
+</footer>
+<div id="toast" role="status" hidden></div>
+<dialog id="save-dialog"><form id="save-form">
+  <div class="dialog-title"><h2 id="save-title">Save plant</h2><button type="button" class="secondary close-dialog" aria-label="Close">${icon('x')}</button></div>
+  <label class="name-label">Name<input id="save-name" maxlength="60" required autocomplete="off"></label>
+  <button type="submit" class="primary">${icon('bookmark')} Save to library</button>
+</form></dialog>
+<dialog id="confirm-dialog"><form id="confirm-form">
+  <div class="dialog-title"><h2>Remove from library?</h2><button type="button" class="secondary close-dialog" aria-label="Close">${icon('x')}</button></div>
+  <p id="confirm-copy"></p><button type="submit" class="primary">${icon('trash-2')} Remove</button>
+</form></dialog>`
 
 function toast(message: string) {
-  const element = byId('toast')
-  element.textContent = message
-  element.hidden = false
-  window.clearTimeout(toastTimeout)
-  toastTimeout = window.setTimeout(() => { element.hidden = true }, 3200)
+  const el = byId('toast')
+  el.textContent = message
+  el.hidden = false
+  window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => { el.hidden = true }, 3000)
 }
 
-function persist(next: SavedPlant[]) {
-  try {
-    localStorage.setItem(STORAGE, JSON.stringify(next))
-    saved = next
-    return true
-  } catch {
-    toast('Browser storage is unavailable. Your library could not be updated.')
-    return false
-  }
+function persist(next: typeof collection) {
+  try { writeCollection(next) } catch { toast('Browser storage is unavailable or full.'); return false }
+  collection = next
+  return true
 }
 
-function renderLibrary() {
-  document.querySelectorAll<HTMLButtonElement>('[data-library]').forEach(button => {
-    button.setAttribute('aria-pressed', String(button.dataset.library === library))
+const presetRows = catalogue.map((specimen, i) => ({ id: `preset-${i}`, plant: specimen }))
+function getGenerated() {
+  const key = `${forest.seed}:${forest.count}:${forest.canopy}:${forest.fungi}`
+  if (key === generatedKey) return generated
+  generatedKey = key
+  const rng = random(forest.seed)
+  generated = Array.from({ length: forest.count }, (_, i) => {
+    const n = Math.floor(rng() * 4294967296)
+    const f = i / Math.max(forest.count, 1)
+    const type = f >= forest.canopy / 100 ? 'plant' : 'tree'
+    let specimen = wildPlant(n, type)
+    if (type === 'plant') {
+      const fungi = f < (forest.canopy + forest.fungi) / 100
+      for (let j = 1; j <= 80 && (category(specimen) === 'Fungi') !== fungi; j++) specimen = wildPlant((n + 7949 * j) >>> 0, 'plant')
+    }
+    specimen.name += ` ${String(i + 1).padStart(2, '0')}`
+    return { id: `wild-${i}`, plant: specimen }
   })
-  byId('saved-count').textContent = String(saved.length)
-  const filters: Filter[] = ['All', 'Trees', 'Plants', 'Grass', 'Flowers']
-  const filterType = { All: '', Trees: 'Tree', Plants: 'Plant', Grass: 'Grass', Flowers: 'Flower' }
-  const entries = library === 'presets' ? presets.map(p => ({ id: p.form, plant: p })) : saved
-  const filtered = entries.filter(entry => category === 'All' || species[entry.plant.form].type === filterType[category])
-  const empty = library === 'saved' && !saved.length
-  byId('library-content').innerHTML = `
-    ${empty ? '' : `<div class="filters" aria-label="Plant type">${filters.map(filter => `<button type="button" data-filter="${filter}" aria-pressed="${filter === category}">${filter}</button>`).join('')}</div>`}
-    ${filtered.length ? `<div class="plant-grid">${filtered.map(entry => {
-      const p = entry.plant
-      const id = esc(entry.id)
-      const image = thumbs.get(entry.id)
-      return `<article class="plant-card ${id === selected && mode === 'studio' ? 'selected' : ''}">
-        <button type="button" class="plant-select" data-plant="${id}" aria-pressed="${id === selected && mode === 'studio'}">
-          <span class="plant-photo" style="background:${tints[p.form]}">
-            ${image ? `<img src="${image}" alt="">` : ''}
-            ${id === selected && mode === 'studio' ? `<span class="selected-mark">${icon('check')}</span>` : ''}
-          </span>
-          <span class="plant-caption"><strong>${esc(p.name)}</strong><small>${species[p.form].type}</small></span>
-        </button>
-        ${library === 'saved' ? `<button type="button" class="plant-delete" data-delete="${id}" title="Remove ${esc(p.name)}" aria-label="Remove ${esc(p.name)}">${icon('trash-2')}</button>` : ''}
-      </article>`
-    }).join('')}</div>` : `<div class="library-empty">${icon('bookmark')}<strong>${empty ? 'No saved plants' : 'No matching plants'}</strong></div>`}
-  `
+  return generated
+}
+function sourceRows() {
+  if (forest.source === 'wild') return getGenerated()
+  return forest.source === 'saved' ? collection.plants : presetRows
+}
+function activePool() {
+  return snapshotPool ?? sourceRows().filter(item => !excluded.has(item.id)).map(item => item.plant)
+}
+function libraryRows() {
+  if (library === 'generated') return getGenerated()
+  if (library === 'saved') return collection.plants
+  return presetRows
 }
 
-function slider(key: string, label: string, value: number, min: number, max: number, step: number, unit = '', decimals = 0) {
-  return `<label class="slider-row" for="control-${key}">
-    <span class="slider-heading"><span>${label}</span><output id="value-${key}" for="control-${key}">${value.toFixed(decimals)}${unit}</output></span>
-    <input id="control-${key}" data-value="${key}" data-unit="${unit}" data-decimals="${decimals}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" style="--progress:${(value - min) / (max - min) * 100}%">
-  </label>`
+function queueThumbs() {
+  if (!stage || thumbFrame || library !== 'presets') return
+  const target = [...byId('library-content').querySelectorAll<HTMLElement>('[data-thumb]')].find(el => {
+    if (thumbs.has(el.dataset.thumb!)) return false
+    const box = el.getBoundingClientRect()
+    const panel = byId('library-content').getBoundingClientRect()
+    return box.top < panel.bottom + 30 && box.bottom > panel.top - 30
+  })
+  if (!target) return
+  thumbFrame = window.setTimeout(() => {
+    thumbFrame = 0
+    const entry = presetRows.find(item => item.id === target.dataset.thumb)
+    if (entry) {
+      try {
+        const src = thumbnail(entry.plant, '#292723')
+        thumbs.set(entry.id, src)
+        const image = new Image()
+        image.src = src
+        image.alt = ''
+        target.replaceChildren(image)
+      } catch { /* The color swatch remains usable if a preview cannot render. */ }
+    }
+    if (target.isConnected) queueThumbs()
+  }, 55)
 }
-
-const colorSets = {
-  oak: ['#739048', '#5b7441', '#a68d3f', '#b06938', '#ad5553'],
-  pine: ['#4b724d', '#638a60', '#537b77', '#899650', '#46605e'],
-  cherry: ['#d8849b', '#f4b9c5', '#ece3d0', '#b877af', '#c7516d'],
-  fern: ['#709c43', '#3d7c4e', '#8fa748', '#bd9b4d', '#527c72'],
-  grass: ['#84994f', '#577b43', '#aaad63', '#baa46a', '#af704d'],
-  daisy: ['#f8edcd', '#e9c65a', '#e5a0b2', '#a6a6d9', '#ec9565'],
-  wild: ['#739048', '#477d72', '#c1a851', '#b96c59', '#9b749a'],
-}
-
-function colors() {
-  return `<div class="color-field"><div class="slider-heading"><span>${plant.form === 'daisy' ? 'Petal color' : 'Foliage color'}</span><span class="hex" id="leaf-hex">${plant.leaf.toUpperCase()}</span></div>
-    <div class="swatches">${colorSets[plant.form].map(color => `<button type="button" title="${color}" aria-label="Set foliage color to ${color}" data-color="${color}" aria-pressed="${color === plant.leaf}" style="--swatch:${color}"></button>`).join('')}
-    <label class="custom-swatch" title="Custom foliage color">${icon('plus')}<input type="color" id="leaf-color" value="${plant.leaf}" aria-label="Custom foliage color"></label></div></div>`
-}
-
-function renderSettings() {
-  const inForest = mode === 'forest'
-  byId('settings-title').textContent = inForest ? 'Forest settings' : 'Plant settings'
-  const tabs = inForest
-    ? [['shape', 'Layout', 'sliders-horizontal'], ['light', 'Lighting', 'sun']]
-    : [['shape', 'Structure', 'sliders-horizontal'], ['color', 'Colors', 'palette'], ['light', 'Lighting', 'sun']]
-  byId('settings-switch').innerHTML = tabs.map(([key, title, symbol]) =>
-    `<button type="button" data-settings="${key}" aria-pressed="${tab === key}">${icon(symbol)}<span>${title}</span></button>`).join('')
-
-  let content: string
-  if (tab === 'light') {
-    content = `<div class="sliders">
-        ${slider('intensity', 'Sun intensity', lighting.intensity, 0, 5, .1, '', 1)}
-        ${slider('ambient', 'Ambient light', lighting.ambient, 0, 4, .1, '', 1)}
-        ${slider('elevation', 'Sun elevation', lighting.elevation, 5, 85, 1, '°')}
-        ${slider('azimuth', 'Sun direction', lighting.azimuth, -180, 180, 1, '°')}
-      </div>
-      <label class="color-input"><span>Sun color</span><input type="color" id="sun-tone" value="${lighting.tone}"></label>
-      <label class="check-row"><span>Cast shadows</span><input type="checkbox" id="shadows" ${lighting.shadows ? 'checked' : ''}></label>`
-  } else if (inForest) {
-    content = `<h3 class="control-title">DISTRIBUTION</h3>
-      <div class="placement-switch" aria-label="Forest placement">
-        <button type="button" data-placement="even" aria-pressed="${forest.placement === 'even'}">${icon('grid-3x3')} Even</button>
-        <button type="button" data-placement="random" aria-pressed="${forest.placement === 'random'}">${icon('shuffle')} Random</button>
-      </div>
-      <div class="sliders">
-        ${slider('count', 'Specimen count', forest.count, 1, 90, 1)}
-        ${slider('radius', 'Plot radius', forest.radius, 4, 25, .5, ' m', 1)}
-        ${slider('variation', 'Scale variation', forest.variation, 0, 100, 1, '%')}
-      </div>
-      <div class="source-list"><h3 class="control-title">SAVED SPECIMENS</h3>
-      ${saved.length ? saved.map(entry => `<label class="check-row"><span>${esc(entry.plant.name)}</span><input type="checkbox" data-source="${esc(entry.id)}" ${forestSources.has(entry.id) ? 'checked' : ''}></label>`).join('') : '<p>Saved plants will appear here.</p>'}</div>`
-  } else if (tab === 'color') {
-    content = `${colors()}
-      <label class="color-input"><span>${species[plant.form].type === 'Tree' ? 'Bark color' : 'Stem color'}</span><input type="color" id="bark-color" value="${plant.bark}"></label>`
+function renderLibrary() {
+  const views = mode === 'studio'
+    ? [['presets', 'Presets'], ['saved', `Saved ${collection.plants.length}`]]
+    : [['presets', 'Presets'], ['saved', 'Saved'], ['generated', 'Generated'], ['forests', 'Forests']]
+  byId('library-tabs').innerHTML = views.map(([value, label]) => `<button type="button" data-library="${value}" aria-pressed="${library === value}">${label}</button>`).join('')
+  byId<HTMLInputElement>('search').placeholder = library === 'forests' ? 'Search forests' : 'Search plants'
+  const field = byId('library-content')
+  const scroll = field.scrollTop
+  if (library === 'forests') {
+    const entries = collection.forests.filter(item => item.name.toLowerCase().includes(query))
+    field.innerHTML = entries.length ? `<div class="plant-list">${entries.map(item => `
+      <article class="plant-row ${item.id === selectedForest ? 'selected' : ''}">
+      <button type="button" class="plant-select" data-load="${esc(item.id)}"><span class="row-swatch">${icon('trees')}</span><span class="plant-caption"><strong>${esc(item.name)}</strong><small>${item.placements.length} placed</small></span></button>
+      <button type="button" class="row-action" data-delete-forest="${esc(item.id)}" aria-label="Remove ${esc(item.name)}" title="Remove forest">${icon('trash-2')}</button></article>`).join('')}</div>`
+      : '<div class="library-empty">No matching forests.</div>'
   } else {
-    const isTree = species[plant.form].type === 'Tree'
-    const isFlower = plant.form === 'daisy'
-    content = `<div class="sliders">
-        ${slider('height', isTree ? 'Tree height' : 'Plant height', plant.height, .5, 12, .1, ' m', 1)}
-        ${slider('spread', isTree ? 'Canopy width' : 'Plant spread', plant.spread, .6, 12, .1, ' m', 1)}
-        ${slider('branches', isTree ? 'Primary branches' : isFlower ? 'Flower stems' : plant.form === 'fern' ? 'Frond count' : 'Blade count', plant.branches, 3, 24, 1)}
-        ${slider('density', isFlower ? 'Petal density' : 'Foliage density', plant.density, 5, 100, 1, '%')}
-        ${slider('trunk', isTree ? 'Trunk thickness' : 'Stem thickness', plant.trunk, .05, 1.5, .01, ' m', 2)}
-      </div><div class="palette-section">${colors()}</div>`
+    const rows = libraryRows().filter(item => (filter === 'All' || category(item.plant) === filter) && item.plant.name.toLowerCase().includes(query))
+    field.innerHTML = `<div class="filters">${['All', 'Trees', 'Plants', 'Vines', 'Fungi'].map(value => `<button type="button" data-filter="${value}" aria-pressed="${value === filter}">${value}</button>`).join('')}</div>
+      ${rows.length ? `<div class="plant-list">${rows.map(item => {
+        const specimen = item.plant
+        const id = esc(item.id)
+        const art = thumbs.get(item.id)
+        const canExclude = mode === 'forest' && library === forest.source
+        return `<article class="plant-row ${item.id === selected ? 'selected' : ''}">
+          <button type="button" class="plant-select" data-plant="${id}" aria-pressed="${item.id === selected}">
+            <span class="row-swatch" data-thumb="${id}" style="--specimen:${specimen.leaf}">${art ? `<img src="${art}" alt="">` : icon(category(specimen) === 'Trees' ? 'trees' : 'leaf')}</span>
+            <span class="plant-caption"><strong>${esc(specimen.name)}</strong><small>${growthOf(specimen).architecture} · ${specimen.height.toFixed(specimen.height < 1 ? 2 : 1)} m</small></span>
+          </button>
+          ${canExclude ? `<input class="pool-check" data-pool="${id}" type="checkbox" title="Use in forest" aria-label="Use ${esc(specimen.name)} in forest" ${excluded.has(item.id) ? '' : 'checked'}>` : ''}
+          ${library === 'saved' ? `<button type="button" class="row-action" data-delete-plant="${id}" aria-label="Remove ${esc(specimen.name)}" title="Remove plant">${icon('trash-2')}</button>` : mode === 'forest' ? `<button type="button" class="row-action" data-save-plant="${id}" aria-label="Save ${esc(specimen.name)}" title="Save plant">${icon('bookmark')}</button>` : ''}
+        </article>`
+      }).join('')}</div>` : '<div class="library-empty">No matching plants.</div>'}`
   }
-  byId('settings-content').innerHTML = content
+  field.scrollTop = scroll
+  byId('library-selection').hidden = mode !== 'forest' || !brush
+  byId('library-selection').innerHTML = mode === 'forest' && brush ? `<div class="selection-name">${icon('leaf')}<strong>${esc(brush.name)}</strong></div><div class="action-row"><button class="secondary" type="button" id="edit-brush">${icon('pencil')} Edit</button><button class="secondary" type="button" id="plant-brush">${icon('crosshair')} Place</button></div>` : ''
+  queueThumbs()
 }
 
-function sceneLabels() {
-  const active = saved.filter(entry => forestSources.has(entry.id))
-  byId('scene-title').textContent = mode === 'studio' ? plant.name : 'Forest Plot'
-  byId('scene-subtitle').textContent = mode === 'studio' ? species[plant.form].latin : ''
-  byId('scene-empty').hidden = mode !== 'forest' || active.length > 0 || !stage
-  const empty = byId('scene-empty')
-  empty.querySelector('strong')!.textContent = saved.length ? 'Select a saved specimen' : 'Save a plant to start a forest'
-  empty.querySelector('button')!.hidden = saved.length > 0
+function fieldset(id: string, name: string, body: string, open = true) {
+  return `<details class="control-section" data-section="${id}" ${open ? 'open' : ''}><summary class="section-title">${name}</summary><div class="section-body">${body}</div></details>`
+}
+function slider(key: string, name: string, value: number, min: number, max: number, step: number, unit = '', decimals = 0) {
+  return `<label class="slider-row" for="control-${key}"><span class="slider-heading"><span>${name}</span><output id="value-${key}" for="control-${key}">${value.toFixed(decimals)}${unit}</output></span>
+    <input id="control-${key}" data-key="${key}" data-unit="${unit}" data-decimals="${decimals}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" style="--progress:${(value - min) / (max - min) * 100}%"></label>`
+}
+function select(key: string, title: string, value: string, options: (string | [string, string])[]) {
+  return `<label class="form-row"><span>${title}</span><select data-key="${key}" aria-label="${title}">${options.map(option => {
+    const [id, label] = typeof option === 'string' ? [option, option] : option
+    return `<option value="${esc(id)}" ${id === value ? 'selected' : ''}>${esc(label)}</option>`
+  }).join('')}</select></label>`
+}
+function color(key: string, title: string, value: string) {
+  return `<label class="color-input"><span>${title}</span><input data-key="${key}" type="color" value="${value}" aria-label="${title}"></label>`
+}
+function check(key: string, title: string, value: boolean) {
+  return `<label class="check-row"><span>${title}</span><input data-key="${key}" type="checkbox" ${value ? 'checked' : ''}></label>`
+}
+
+function renderForm() {
+  const g = growthOf(plant)
+  return fieldset('structure', 'Structure', `
+    ${select('growth.architecture', 'Architecture', g.architecture, [...architectures])}
+    <div class="sliders">
+      ${slider('plant.height', 'Height', plant.height, .06, 40, .01, ' m', 2)}
+      ${slider('plant.spread', 'Spread', plant.spread, .06, 24, .01, ' m', 2)}
+      ${slider('plant.trunk', 'Stem thickness', plant.trunk, .005, 3.5, .005, ' m', 3)}
+      ${slider('plant.branches', 'Stems / branches', plant.branches, 1, 29, 1)}
+      ${slider('plant.density', 'Foliage density', plant.density, 0, 100, 1, '%')}
+    </div>`)
+    + fieldset('habit', 'Growth habit', `<div class="sliders">
+      ${slider('growth.tiers', 'Branchlets / tiers', g.tiers, 1, 12, 1)}
+      ${slider('growth.curl', 'Curl', g.curl, 0, 1.7, .01, '', 2)}
+      ${slider('growth.lean', 'Lean', g.lean, 0, 1.3, .01, '', 2)}
+      ${slider('growth.taper', 'Taper', g.taper, 0, 1, .01, '', 2)}
+      ${slider('growth.roots', 'Surface roots', g.roots, 0, 13, 1)}
+    </div>`, false)
+    + fieldset('foliage', 'Leaves and bark', `
+      ${color('plant.leaf', 'Foliage', plant.leaf)}${color('plant.bark', 'Bark / stem', plant.bark)}
+      ${(plant.palette ?? []).map((tint, i) => `<div class="palette-color">${color('palette.' + i, 'Foliage ' + (i + 2), tint)}<button type="button" class="row-action" data-remove-color="${i}" aria-label="Remove foliage color">${icon('x')}</button></div>`).join('')}
+      <button class="secondary" type="button" id="add-color">${icon('plus')} Add foliage color</button>
+      <div class="sliders">${slider('growth.leafSize', 'Blade length', g.leafSize, .008, 2.8, .005, ' m', 2)}${slider('growth.leafWidth', 'Blade width', g.leafWidth, .04, 1.9, .01, ' ×', 2)}</div>`, false)
+    + fieldset('reproduction', 'Flowers and fruit', `<div class="sliders">
+      ${slider('growth.flowers', 'Flower coverage', g.flowers, 0, 100, 1, '%')}
+      ${slider('growth.petals', 'Petals', g.petals, 3, 18, 1)}
+      ${slider('growth.bloomSize', 'Flower size', g.bloomSize, .008, 1.4, .005, ' m', 2)}
+      ${slider('growth.fruit', 'Fruit coverage', g.fruit, 0, 100, 1, '%')}
+      ${slider('growth.fruitSize', 'Fruit size', g.fruitSize, .005, .9, .005, ' m', 2)}
+      </div>${color('growth.bloom', 'Flower color', g.bloom)}${color('growth.fruitColor', 'Fruit color', g.fruitColor)}`, false)
+}
+
+function renderOrgans() {
+  const components = plant.organs ?? []
+  if (!components.some(item => item.id === selectedOrgan)) selectedOrgan = components[0]?.id ?? ''
+  const item = components.find(item => item.id === selectedOrgan)
+  return fieldset('organ-stack', 'Components', `
+    <div class="action-row"><button class="secondary" type="button" data-add-organ="Leaf">${icon('leaf')} Leaf</button><button class="secondary" type="button" data-add-organ="Flower">${icon('flower-2')} Flower</button><button class="secondary" type="button" data-add-organ="Fruit">Fruit</button><button class="secondary" type="button" data-add-organ="Cap">Cap</button></div>
+    ${collection.organs.length ? select('component.template', 'Saved component', '', [['', 'Choose a component'], ...collection.organs.map(o => [o.id, o.name] as [string, string])]) : ''}
+    <div class="organ-stack">${components.map(o => `<button type="button" class="secondary organ-card" data-organ="${esc(o.id)}" aria-pressed="${o.id === selectedOrgan}"><i style="background:${o.color}"></i><span>${esc(o.name)}</span><small>${o.location}</small></button>`).join('')}</div>`)
+    + (item ? fieldset('organ-editor', item.name, `
+        ${select('organ.kind', 'Organ', item.kind, ['Leaf', 'Flower', 'Fruit', 'Cap'])}
+        ${select('organ.shape', 'Blade profile', item.shape, [...bladeShapes])}
+        ${select('organ.location', 'Attachment', item.location, ['Tips', 'Sides', 'Base'])}
+        ${color('organ.color', 'Color', item.color)}
+        <div class="sliders">${slider('organ.size', 'Length', item.size, .006, 2.2, .005, ' m', 2)}
+        ${slider('organ.width', 'Width', item.width, .05, 2.2, .01, ' ×', 2)}
+        ${slider('organ.quantity', 'Count per site', item.quantity, 1, 16, 1)}
+        ${slider('organ.curl', 'Curl', item.curl, 0, 1.4, .01, '', 2)}</div>
+        <div class="action-row organ-actions">
+          <button type="button" class="secondary" id="isolate-organ" aria-pressed="${isolated}">${icon('eye')} Isolate</button>
+          <button type="button" class="secondary" id="save-organ">${icon('bookmark')} Save</button>
+          <button type="button" class="secondary" id="duplicate-organ" title="Duplicate component" aria-label="Duplicate component">${icon('copy')}</button>
+          <button type="button" class="secondary" id="remove-organ" title="Remove component" aria-label="Remove component">${icon('trash-2')}</button>
+        </div>`) : '<div class="library-empty">Add a component to set its shape and attachment.</div>')
+}
+
+function renderDistribution() {
+  return fieldset('distribution', 'Population', `
+    ${select('forest.source', 'Source', forest.source, [['presets', 'Presets'], ['saved', 'Saved plants'], ['wild', 'Procedural set']])}
+    ${select('forest.placement', 'Planting', forest.placement, [['random', 'Habitat distribution'], ['manual', 'Manual only']])}
+    <div class="sliders">
+      ${slider('forest.count', forest.source === 'wild' ? 'Generated varieties' : 'Population density', forest.count, 1, 145, 1)}
+      ${forest.source === 'wild' ? slider('forest.population', 'Population density', forest.population, 1, 145, 1) : ''}
+      ${slider('forest.spacing', 'Minimum spacing', forest.spacing, 1.3, 15, .1, ' m', 1)}
+      ${slider('forest.variation', 'Scale variation', forest.variation, 0, 100, 1, '%')}
+    </div>
+    <div class="action-row"><button class="secondary" type="button" id="new-wild">${icon('shuffle')} Generate wild set</button></div>`)
+    + fieldset('mix', 'Species mix', `<div class="sliders">
+      ${slider('forest.canopy', 'Canopy trees', forest.canopy, 0, 100, 1, '%')}
+      ${slider('forest.fungi', 'Fungi', forest.fungi, 0, 100, 1, '%')}
+    </div><output class="scene-status" id="understory-ratio">Understory ${Math.max(0, 100 - forest.canopy - forest.fungi)}%</output>`)
+    + fieldset('planting', 'Placed specimens', placements.length
+      ? `<div class="placement-list">${placements.map(p => `<div class="form-row"><span>${esc(p.plant.name)}</span><button type="button" class="row-action" data-remove-placement="${esc(p.id)}" aria-label="Remove placed ${esc(p.plant.name)}">${icon('trash-2')}</button></div>`).join('')}</div>`
+      : '<div class="library-empty">Select a plant, then use Place.</div>', false)
+}
+
+function renderEnvironment() {
+  return fieldset('environment', 'Environment', `
+    ${select('scene.sky', 'Sky', environment.sky, ['Studio', 'Daylight', 'Dawn', 'Overcast', 'Night'])}
+    ${mode === 'studio' ? select('scene.ground', 'Ground', environment.ground, [['Island', 'Specimen stand'], ['Field', 'Grass field'], ['None', 'None']]) : ''}
+    ${color('scene.skyTint', 'Sky tint', environment.skyTint)}
+    ${color('scene.groundTint', 'Ground tint', environment.groundTint)}
+    <div class="sliders">${slider('scene.fog', 'Volumetric fog', environment.fog, 0, 100, 1, '%')}
+    ${slider('scene.grass', 'Grass density', environment.grass, 0, 100, 1, '%')}
+    ${slider('scene.wind', 'Wind', environment.wind, 0, 100, 1, '%')}</div>
+    ${check('scene.wildlife', 'Birds and butterflies', environment.wildlife)}`)
+    + fieldset('lighting', 'Light', `
+      <div class="sliders">${slider('light.intensity', 'Sun', lighting.intensity, 0, 6, .1, '', 1)}
+      ${slider('light.ambient', 'Ambient', lighting.ambient, 0, 4, .1, '', 1)}
+      ${slider('light.elevation', 'Elevation', lighting.elevation, 2, 85, 1, '°')}
+      ${slider('light.azimuth', 'Direction', lighting.azimuth, -180, 180, 1, '°')}</div>
+      ${color('light.tone', 'Sun color', lighting.tone)}${check('light.shadows', 'Shadows', lighting.shadows)}`, false)
+}
+
+function renderEditor(preserve = false) {
+  const el = byId('editor')
+  const scroll = el.scrollTop
+  const open = new Map([...el.querySelectorAll<HTMLDetailsElement>('details')].map(detail => [detail.dataset.section, detail.open]))
+  const panels = mode === 'studio' ? [['form', 'Form', 'sliders-horizontal'], ['organs', 'Advanced', 'layers'], ['scene', 'Scene', 'sun']]
+    : [['forest', 'Population', 'trees'], ['scene', 'Scene', 'sun']]
+  byId('editor-tabs').innerHTML = panels.map(([value, name, symbol]) => `<button type="button" data-editor="${value}" aria-pressed="${editor === value}">${icon(symbol)}${name}</button>`).join('')
+  byId('settings-title').textContent = mode === 'studio' ? 'Plant' : 'Woodland'
+  el.innerHTML = editor === 'scene' ? renderEnvironment() : editor === 'organs' ? renderOrgans() : mode === 'forest' ? renderDistribution() : renderForm()
+  if (preserve) {
+    el.querySelectorAll<HTMLDetailsElement>('details').forEach(detail => {
+      if (open.has(detail.dataset.section)) detail.open = open.get(detail.dataset.section)!
+    })
+    el.scrollTop = scroll
+  }
+  byId('editor-footer').innerHTML = mode === 'studio'
+    ? `<div class="action-row random-specimen">${button('Randomize tree', 'random-tree', 'shuffle')}${button('Randomize plant', 'random-plant', 'shuffle')}</div>${button('Randomize seed', 'reroll', 'dices')}${iconButton('Reset settings', 'reset', 'undo-2')}`
+    : `${button(placing ? 'Stop placing' : 'Place plant', 'place', 'crosshair', 'secondary random-specimen')}${button('Regrow forest', 'reroll', 'dices')}${iconButton('Reset settings', 'reset', 'undo-2')}`
+}
+
+function refreshButtons() {
+  document.querySelectorAll<HTMLButtonElement>('[data-mode], [data-style]').forEach(el =>
+    el.setAttribute('aria-pressed', String(el.dataset.mode === mode || el.dataset.style === style)))
+  byId('top-action').querySelector('span')!.textContent = mode === 'studio' ? 'Save plant' : 'Save forest'
+  byId('obj-export').hidden = mode === 'forest'
+  byId('place-view').hidden = mode === 'studio'
+}
+
+function draw() {
+  nextFrame = 0
+  if (!sceneDirty) return
+  sceneDirty = false
+  const part = editor === 'organs' && isolated ? plant.organs?.find(item => item.id === selectedOrgan) : undefined
+  byId('scene-title').textContent = mode === 'studio' ? part?.name ?? plant.name : collection.forests.find(item => item.id === selectedForest)?.name ?? 'Woodland'
+  byId('scene-subtitle').textContent = mode === 'studio'
+    ? part ? part.kind : botanicalNames.get(plant.name) || species[plant.form].latin || growthOf(plant).architecture
+    : `${activePool().length} varieties · ${placements.length} placed`
   byId<HTMLInputElement>('seed').value = String(mode === 'studio' ? plant.seed : forest.seed)
-  return active
-}
-
-function renderScene() {
-  updateFrame = 0
-  const active = sceneLabels()
   if (stage) {
     stage.setStyle(style)
-    if (mode === 'studio') stage.plant(plant, needsReframe, foliage)
-    else {
-      const varieties = stage.grove(active.map(entry => entry.plant), forest, needsReframe, foliage)
-      if (varieties) {
-        const countLabel = forest.count === 1 ? 'specimen' : 'specimens'
-        byId('scene-subtitle').textContent = `${forest.count} ${countLabel} · ${varieties} ${varieties === 1 ? 'variety' : 'varieties'}`
-      }
-    }
-    byId('triangles').textContent = `${stage.stats().toLocaleString('en')} triangles`
+    stage.setView(mode, environment, motion)
+    stage.applyLight(lighting)
+    if (mode === 'studio') stage.plant(plant, reframe, foliage, part)
+    else stage.grove(activePool(), forest, reframe, foliage, placements)
+    byId('scene-status').textContent = mode === 'studio' ? `${stage.stats().toLocaleString()} triangles` : `Spacing ${forest.spacing.toFixed(1)} m`
   }
-  needsReframe = false
+  reframe = false
 }
-
-function scheduleScene(reframe = false) {
-  needsReframe ||= reframe
-  if (!updateFrame) updateFrame = requestAnimationFrame(renderScene)
+function schedule(next = false) {
+  sceneDirty = true
+  reframe ||= next
+  if (!nextFrame) nextFrame = requestAnimationFrame(draw)
 }
-
-function updateMode(next: Mode) {
-  const changed = next !== mode
+function sync(shouldFrame = false) {
+  refreshButtons()
+  renderLibrary()
+  renderEditor()
+  schedule(shouldFrame)
+}
+function switchMode(next: Mode) {
+  if (next === mode) return
+  const previous = environment
+  environment = otherEnvironment
+  otherEnvironment = previous
   mode = next
-  if (changed) {
-    tab = 'shape'
-    library = mode === 'forest' ? 'saved' : 'presets'
-    category = 'All'
-    if (mode === 'studio' && saved.some(entry => entry.id === selected)) library = 'saved'
-  }
-  document.querySelectorAll<HTMLButtonElement>('.modes button').forEach(button =>
-    button.setAttribute('aria-pressed', String(button.dataset.mode === mode)))
-  byId('top-action').innerHTML = mode === 'studio'
-    ? `${icon('bookmark')} <span>Save plant</span>`
-    : `${icon('sprout')} <span>Regrow forest</span>`
-  byId('random-specimen').querySelector('span')!.textContent = mode === 'studio' ? 'Randomize tree' : 'Randomize forest'
-  byId('obj-export').hidden = mode === 'forest'
-  byId<HTMLDetailsElement>('export-menu').open = false
-  renderLibrary()
-  renderSettings()
-  scheduleScene(changed)
+  editor = mode === 'studio' ? 'form' : 'forest'
+  library = mode === 'studio' ? 'presets' : forest.source === 'wild' ? 'generated' : forest.source
+  filter = 'All'
+  query = ''
+  byId<HTMLInputElement>('search').value = ''
+  isolated = false
+  setPlacing(false, false)
+  sync(true)
 }
-
-function reroll() {
-  if (mode === 'studio') plant.seed = randomSeed()
-  else forest.seed = randomSeed()
-  scheduleScene()
-}
-
-function randomizeSpecimen() {
-  if (mode === 'forest') {
-    forest.placement = 'random'
-    renderSettings()
-    reroll()
-    return
-  }
-  const seed = randomSeed()
-  const rng = random(seed)
-  const between = (min: number, max: number, steps: number) =>
-    Math.round((min + (max - min) * rng()) * steps) / steps
-  const randomColor = (minSat: number, maxSat: number, minLight: number, maxLight: number) =>
-    '#' + new Color().setHSL(rng(), between(minSat, maxSat, 100), between(minLight, maxLight, 100), SRGBColorSpace).getHexString()
-  plant = {
-    form: 'wild',
-    name: 'Procedural Tree',
-    seed,
-    height: between(2.6, 12, 10),
-    spread: between(1.9, 12, 10),
-    branches: between(3, 24, 1),
-    density: between(5, 100, 1),
-    trunk: between(.11, 1.30, 100),
-    leaf: randomColor(.30, .83, .27, .77),
-    bark: randomColor(.12, .65, .20, .52),
-  }
-  originalPlant = { ...plant }
-  selected = ''
-  if (tab === 'light') tab = 'shape'
-  renderLibrary()
-  renderSettings()
-  scheduleScene(true)
-}
-
-async function downloadScene(format: 'png' | 'glb' | 'obj') {
-  const menu = byId<HTMLDetailsElement>('export-menu')
-  menu.open = false
-  menu.querySelector('summary')!.focus()
-  if (exporting) return
-  if (!stage) {
-    toast('Enable WebGL 2 to export this scene.')
-    return
-  }
-  if (updateFrame) {
-    cancelAnimationFrame(updateFrame)
-    renderScene()
-  }
-  const name = (mode === 'studio' ? plant.name : 'Forest Plot').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').toLowerCase() || 'verdant'
-  const seed = mode === 'studio' ? plant.seed : forest.seed
-  const variant = style === 'poly' ? 'low-poly' : 'realistic'
-  exporting = true
-  toast(`Preparing ${format.toUpperCase()} export…`)
-  try {
-    const blob = format === 'png' ? await stage.renderImage() : await stage.exportObject(format)
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${name}-${seed}-${variant}.${format}`
-    document.body.append(link)
-    link.click()
-    link.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 15000)
-    toast(`${format.toUpperCase()} export ready.`)
-  } catch (error) {
-    console.error(error)
-    toast(`Could not export this scene as ${format.toUpperCase()}.`)
-  } finally {
-    exporting = false
-  }
-}
-
-function makeThumb(id: string, specimen: Plant) {
-  if (!stage || thumbs.has(id)) return
-  try {
-    thumbs.set(id, thumbnail(specimen, tints[specimen.form]))
-  } catch { /* The specimen can still be selected if its thumbnail fails to render. */ }
-}
-
-try {
-  stage = new Stage(byId('render-host'))
-} catch {
-  byId('webgl-error').hidden = false
-}
-sceneLabels()
-renderLibrary()
-renderSettings()
-scheduleScene(true)
-const thumbnailQueue = [...presets.map(p => ({ id: p.form, plant: p })), ...saved]
-function nextThumb() {
-  const entry = thumbnailQueue.shift()
-  if (!entry || !stage) return
-  makeThumb(entry.id, entry.plant)
-  const card = [...document.querySelectorAll<HTMLButtonElement>('.plant-select')].find(button => button.dataset.plant === entry.id)
-  const src = thumbs.get(entry.id)
-  if (card && src && !card.querySelector('img')) {
-    const image = new Image()
-    image.alt = ''
-    image.src = src
-    card.querySelector('.plant-photo')!.prepend(image)
-  }
-  if (thumbnailQueue.length) window.setTimeout(nextThumb, 12)
-}
-window.setTimeout(nextThumb, 40)
-
-document.addEventListener('click', event => {
-  const exportMenu = byId<HTMLDetailsElement>('export-menu')
-  if (!exportMenu.contains(event.target as Node)) exportMenu.open = false
-  const button = (event.target as Element).closest<HTMLButtonElement>('button')
-  if (!button) return
-  const data = button.dataset
-  if (data.export) void downloadScene(data.export as 'png' | 'glb' | 'obj')
-  if (data.style) {
-    style = data.style as RenderStyle
-    try {
-      localStorage.setItem(STYLE_STORAGE, style)
-    } catch { /* The selected style is still used for this session. */ }
-    document.querySelectorAll<HTMLButtonElement>('[data-style]').forEach(control =>
-      control.setAttribute('aria-pressed', String(control.dataset.style === style)))
-    scheduleScene()
-  }
-  if (data.placement) {
-    forest.placement = data.placement as Forest['placement']
-    renderSettings()
-    byId('settings-content').querySelector<HTMLButtonElement>(`[data-placement="${forest.placement}"]`)?.focus()
-    scheduleScene()
-  }
-  if (data.mode) updateMode(data.mode as Mode)
-  if (data.library) {
-    library = data.library as typeof library
-    category = 'All'
-    renderLibrary()
-    document.querySelector<HTMLButtonElement>(`[data-library="${library}"]`)?.focus()
-  }
-  if (data.filter) {
-    category = data.filter as Filter
-    renderLibrary()
-    document.querySelector<HTMLButtonElement>(`[data-filter="${category}"]`)?.focus()
-  }
-  if (data.settings) {
-    tab = data.settings as SettingsTab
-    renderSettings()
-    document.querySelector<HTMLButtonElement>(`[data-settings="${tab}"]`)?.focus()
-  }
-  if (data.plant) {
-    const source = (library === 'presets' ? presets.find(p => p.form === data.plant) : saved.find(entry => entry.id === data.plant)?.plant)
-    if (source) {
-      selected = data.plant
-      plant = { ...source }
-      originalPlant = { ...source }
-      updateMode('studio')
-      scheduleScene(true)
-    }
-  }
-  if (data.delete) {
-    const entry = saved.find(item => item.id === data.delete)
-    if (entry) {
-      deleteId = entry.id
-      byId('delete-description').textContent = `${entry.plant.name} will be removed from your library and forest.`
-      byId<HTMLDialogElement>('delete-dialog').showModal()
-    }
-  }
-  if (data.color) {
-    plant.leaf = data.color
-    refreshLeaf()
-    scheduleScene()
-  }
-  if (button.classList.contains('close-dialog')) button.closest('dialog')?.close()
-})
-
-function refreshLeaf() {
-  byId('leaf-hex').textContent = plant.leaf.toUpperCase()
-  byId<HTMLInputElement>('leaf-color').value = plant.leaf
-  document.querySelectorAll<HTMLButtonElement>('[data-color]').forEach(button =>
-    button.setAttribute('aria-pressed', String(button.dataset.color === plant.leaf)))
-}
-
-byId('settings-content').addEventListener('input', event => {
-  const input = event.target as HTMLInputElement
-  const key = input.dataset.value
-  if (key) {
-    const value = input.valueAsNumber
-    input.style.setProperty('--progress', `${(value - Number(input.min)) / (Number(input.max) - Number(input.min)) * 100}%`)
-    byId(`value-${key}`).textContent = `${value.toFixed(Number(input.dataset.decimals))}${input.dataset.unit}`
-    if (tab === 'light') {
-      lighting[key as 'intensity' | 'ambient' | 'elevation' | 'azimuth'] = value
-      stage?.applyLight(lighting)
-      return
-    }
-    if (mode === 'studio') plant[key as GeometryKey] = value
-    else forest[key as 'count' | 'radius' | 'variation'] = value
-    scheduleScene(key === 'height' || key === 'spread' || key === 'radius')
-    return
-  }
-  if (input.id === 'leaf-color') {
-    plant.leaf = input.value
-    refreshLeaf()
-  } else if (input.id === 'bark-color') {
-    plant.bark = input.value
-  } else if (input.id === 'sun-tone' || input.id === 'shadows') {
-    if (input.id === 'sun-tone') lighting.tone = input.value
-    else lighting.shadows = input.checked
-    stage?.applyLight(lighting)
-    return
-  } else if (input.dataset.source) {
-    if (input.checked) forestSources.add(input.dataset.source)
-    else forestSources.delete(input.dataset.source)
-  }
-  scheduleScene()
-})
-
-byId('top-action').addEventListener('click', () => {
-  if (mode === 'forest') {
-    reroll()
-    return
-  }
-  const name = byId<HTMLInputElement>('plant-name')
-  name.value = plant.name
-  byId<HTMLDialogElement>('save-dialog').showModal()
-  name.select()
-})
-byId('save-form').addEventListener('submit', event => {
-  event.preventDefault()
-  const nameInput = byId<HTMLInputElement>('plant-name')
-  const name = nameInput.value.trim()
-  if (!name) {
-    nameInput.value = ''
-    nameInput.reportValidity()
-    return
-  }
-  const id = globalThis.crypto?.randomUUID?.() ?? `plant-${Date.now()}-${randomSeed()}`
-  const entry = { id, plant: { ...plant, name } }
-  if (!persist([...saved, entry])) return
-  plant = { ...entry.plant }
-  originalPlant = { ...entry.plant }
+function installPlant(specimen: Plant, id = '') {
+  plant = clone(specimen)
+  baseline = clone(specimen)
   selected = id
-  forestSources.add(id)
-  makeThumb(id, plant)
-  byId<HTMLDialogElement>('save-dialog').close()
-  library = 'saved'
-  category = 'All'
+  selectedOrgan = ''
+  isolated = false
   renderLibrary()
-  scheduleScene()
-})
-byId('delete-form').addEventListener('submit', event => {
-  event.preventDefault()
-  if (!persist(saved.filter(entry => entry.id !== deleteId))) return
-  if (selected === deleteId) selected = ''
-  forestSources.delete(deleteId)
-  thumbs.delete(deleteId)
-  byId<HTMLDialogElement>('delete-dialog').close()
-  renderLibrary()
-  renderSettings()
-  scheduleScene()
-})
-byId('randomize').addEventListener('click', reroll)
-byId('random-specimen').addEventListener('click', randomizeSpecimen)
-byId('export-menu').addEventListener('keydown', event => {
-  if (event.key !== 'Escape') return
-  byId<HTMLDetailsElement>('export-menu').open = false
-  byId('export-menu').querySelector('summary')!.focus()
-})
-byId('reset').addEventListener('click', () => {
-  if (tab === 'light') {
-    lighting = { ...defaultLighting }
-    stage?.applyLight(lighting)
-  } else if (mode === 'forest') {
-    forest = { ...defaultForest }
-    forestSources.clear()
-    saved.forEach(entry => forestSources.add(entry.id))
-    scheduleScene(true)
-  } else {
-    plant = tab === 'color' ? { ...plant, leaf: originalPlant.leaf, bark: originalPlant.bark } : { ...originalPlant }
-    scheduleScene(tab !== 'color')
+  renderEditor()
+  schedule(true)
+}
+function setPlacing(value: boolean, update = true) {
+  placing = value && mode === 'forest'
+  if (placing && !brush) brush = clone(activePool()[0] ?? catalogue[0])
+  byId('viewport').classList.toggle('is-placing', placing)
+  byId('placement-hint').hidden = !placing
+  byId('placement-hint').querySelector('span')!.textContent = brush?.name ?? ''
+  byId('place-view').setAttribute('aria-pressed', String(placing))
+  if (!placing) stage?.showPlacement(null)
+  if (update) { renderLibrary(); renderEditor(true) }
+}
+
+function makeOrgan(kind: Organ['kind']): Organ {
+  const growth = growthOf(plant)
+  return {
+    id: uid(), name: kind, kind, location: 'Tips', shape: 'Oval', color: kind === 'Leaf' ? plant.leaf : kind === 'Fruit' ? growth.fruitColor : growth.bloom,
+    size: kind === 'Leaf' ? growth.leafSize : kind === 'Fruit' ? growth.fruitSize : growth.bloomSize,
+    width: .75, quantity: kind === 'Flower' ? 6 : 3, curl: .48,
   }
-  renderSettings()
+}
+function addOrgan(item: Organ) {
+  plant.growth ??= { ...growthOf(plant) }
+  const part = { ...item, id: uid() }
+  plant.organs = [...(plant.organs ?? []), part]
+  selectedOrgan = part.id
+  renderEditor(true)
+  schedule()
+}
+
+let confirmAction: (() => void) | undefined
+function confirmRemoval(name: string, action: () => void) {
+  confirmAction = action
+  byId('confirm-copy').textContent = name
+  byId<HTMLDialogElement>('confirm-dialog').showModal()
+}
+function openSave(action: NonNullable<typeof saveAction>, name: string) {
+  saveAction = action
+  const naming = byId<HTMLInputElement>('save-name')
+  byId('save-title').textContent = `Save ${action.kind === 'organ' ? 'component' : action.kind}`
+  naming.value = name
+  byId<HTMLDialogElement>('save-dialog').showModal()
+  naming.select()
+}
+function loadForest(id: string) {
+  const entry = collection.forests.find(item => item.id === id)
+  if (!entry) return
+  selectedForest = entry.id
+  forest = { ...defaultForest, ...entry.settings }
+  placements = clone(entry.placements)
+  snapshotPool = clone(entry.plants)
+  environment = { ...exploreEnvironment, ...entry.environment }
+  lighting = { ...defaultLighting, ...entry.lighting }
+  style = entry.style
+  excluded.clear()
+  brush = snapshotPool[0]
+  setPlacing(false, false)
+  sync(true)
+}
+function reseed() {
+  if (mode === 'studio') plant.seed = seed()
+  else {
+    forest.seed = seed()
+    snapshotPool = undefined
+    if (forest.source === 'wild') renderLibrary()
+  }
+  schedule()
+}
+
+function establishStage() {
+  try { stage = new Stage(byId('render-host')) } catch (error) {
+    console.error(error)
+    byId('webgl-error').hidden = false
+  }
+}
+establishStage()
+sync(true)
+
+byId('library-content').addEventListener('scroll', queueThumbs, { passive: true })
+byId<HTMLInputElement>('search').addEventListener('input', event => {
+  query = (event.currentTarget as HTMLInputElement).value.trim().toLowerCase()
+  renderLibrary()
+})
+
+function editInput(input: HTMLInputElement | HTMLSelectElement) {
+  const key = input.dataset.key
+  if (!key) return
+  const [group, prop] = key.split('.')
+  const range = input instanceof HTMLInputElement && input.type === 'range'
+  const value = range ? Number(input.value) : input instanceof HTMLInputElement && input.type === 'checkbox' ? input.checked : input.value
+  if (range) {
+    input.style.setProperty('--progress', `${(Number(value) - Number(input.min)) / (Number(input.max) - Number(input.min)) * 100}%`)
+    byId(`value-${key}`).textContent = Number(value).toFixed(Number(input.dataset.decimals)) + input.dataset.unit
+  }
+  if (group === 'light') {
+    Object.assign(lighting, { [prop]: value })
+    stage?.applyLight(lighting)
+    return
+  }
+  if (group === 'scene') {
+    Object.assign(environment, { [prop]: value })
+    if (prop === 'sky') {
+      if (value === 'Dawn') Object.assign(lighting, { elevation: 13, azimuth: -38, tone: '#ffd6a1' })
+      else if (value === 'Night') Object.assign(lighting, { elevation: 32, azimuth: -18, tone: '#b0c4ff' })
+      else Object.assign(lighting, { elevation: 43, azimuth: -33, tone: '#fff0bf' })
+      renderEditor(true)
+    }
+  } else if (group === 'plant') {
+    Object.assign(plant, { [prop]: value })
+  } else if (group === 'growth') {
+    plant.growth = { ...growthOf(plant), [prop]: value } as Growth
+  } else if (group === 'palette') {
+    if (plant.palette) plant.palette[Number(prop)] = String(value)
+  } else if (group === 'forest') {
+    Object.assign(forest, { [prop]: value })
+    if (prop === 'canopy' || prop === 'fungi') byId('understory-ratio').textContent = `Understory ${Math.max(0, 100 - forest.canopy - forest.fungi)}%`
+    if (['source', 'canopy', 'fungi', 'count'].includes(prop)) snapshotPool = undefined
+    if (prop === 'source') {
+      excluded.clear()
+      library = value === 'wild' ? 'generated' : String(value)
+      if (value === 'wild') { forest.canopy = 100; forest.fungi = 0 }
+      filter = 'All'
+      renderLibrary()
+      renderEditor(true)
+    }
+    if (range) return
+  } else if (group === 'organ') {
+    const item = plant.organs?.find(o => o.id === selectedOrgan)
+    if (item) Object.assign(item, { [prop]: value })
+    if (!range && prop !== 'color') renderEditor(true)
+  } else if (group === 'component' && value) {
+    const item = collection.organs.find(o => o.id === value)
+    if (item) addOrgan(item)
+  }
+  schedule(group === 'scene' && prop === 'ground' || group === 'plant' && ['height', 'spread'].includes(prop))
+}
+byId('editor').addEventListener('input', event => {
+  const input = event.target as HTMLInputElement
+  if (input.type === 'range' || input.type === 'color') editInput(input)
+})
+byId('editor').addEventListener('change', event => {
+  const input = event.target as HTMLInputElement | HTMLSelectElement
+  if (input.type === 'range') {
+    if (input.dataset.key?.startsWith('forest.')) {
+      if (library === 'generated') renderLibrary()
+      schedule()
+    }
+  } else if (input.type !== 'color') editInput(input)
+})
+byId('library-content').addEventListener('change', event => {
+  const input = event.target as HTMLInputElement
+  const id = input.dataset.pool
+  if (!id) return
+  if (input.checked) excluded.delete(id)
+  else excluded.add(id)
+  snapshotPool = undefined
+  schedule()
 })
 byId<HTMLInputElement>('seed').addEventListener('change', event => {
-  const input = event.currentTarget as HTMLInputElement
-  const seed = Math.min(4294967295, Math.max(0, Math.trunc(input.valueAsNumber || 0)))
-  if (mode === 'studio') plant.seed = seed
-  else forest.seed = seed
-  scheduleScene()
+  const value = (Number((event.currentTarget as HTMLInputElement).value) || 0) >>> 0
+  if (mode === 'studio') plant.seed = value
+  else { forest.seed = value; snapshotPool = undefined; renderLibrary() }
+  schedule()
 })
-byId('grid-toggle').addEventListener('click', () => {
-  grid = !grid
-  stage?.showGrid(grid)
-  byId('grid-toggle').setAttribute('aria-pressed', String(grid))
-})
-byId('foliage-toggle').addEventListener('click', () => {
-  foliage = !foliage
-  byId('foliage-toggle').setAttribute('aria-pressed', String(foliage))
-  scheduleScene()
-})
-byId('orbit').addEventListener('click', () => {
-  orbit = !orbit
-  stage?.setOrbit(orbit)
-  byId('orbit').setAttribute('aria-pressed', String(orbit))
-})
-byId('frame').addEventListener('click', () => stage?.frame())
-byId('fullscreen').addEventListener('click', async () => {
+
+async function download(format: 'png' | 'glb' | 'obj') {
+  byId<HTMLDetailsElement>('export-menu').open = false
+  if (busy || !stage) return
+  if (nextFrame) { cancelAnimationFrame(nextFrame); draw() }
+  const name = (mode === 'studio' ? plant.name : 'woodland').toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  const id = mode === 'studio' ? plant.seed : forest.seed
+  busy = true
+  toast(`Preparing ${format.toUpperCase()}…`)
   try {
-    if (document.fullscreenElement) await document.exitFullscreen()
-    else await byId('viewport').requestFullscreen()
-  } catch {
-    toast('Fullscreen is unavailable in this browser.')
+    const file = format === 'png' ? await stage.renderImage() : await stage.exportObject(format)
+    const url = URL.createObjectURL(file)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${name}-${id}-${style}.${format}`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 15000)
+    toast(`${format.toUpperCase()} downloaded.`)
+  } catch (error) {
+    console.error(error)
+    toast('Export failed.')
+  } finally { busy = false }
+}
+
+document.addEventListener('click', event => {
+  const target = event.target as Element
+  const menu = byId<HTMLDetailsElement>('export-menu')
+  if (!menu.contains(target)) menu.open = false
+  const el = target.closest<HTMLButtonElement>('button')
+  if (!el) return
+  const d = el.dataset
+  if (d.mode) switchMode(d.mode as Mode)
+  if (d.style) {
+    style = d.style as RenderStyle
+    try { localStorage.setItem('verdant.render-style', style) } catch { /* Session preference still works. */ }
+    refreshButtons(); schedule()
+  }
+  if (d.export) void download(d.export as 'png' | 'glb' | 'obj')
+  if (d.library) { library = d.library; filter = 'All'; renderLibrary() }
+  if (d.filter) { filter = d.filter; renderLibrary() }
+  if (d.editor) {
+    const frame = isolated
+    editor = d.editor
+    if (editor !== 'organs') isolated = false
+    renderEditor()
+    if (frame) schedule(true)
+  }
+  if (d.plant) {
+    const item = libraryRows().find(item => item.id === d.plant)
+    if (item && mode === 'studio') installPlant(item.plant, item.id)
+    else if (item) { selected = item.id; brush = clone(item.plant); setPlacing(placing) }
+  }
+  if (d.load) loadForest(d.load)
+  if (d.savePlant) {
+    const item = libraryRows().find(entry => entry.id === d.savePlant)
+    if (item) openSave({ kind: 'plant', plant: item.plant }, item.plant.name)
+  }
+  if (d.deletePlant || d.deleteForest) {
+    const id = d.deletePlant ?? d.deleteForest
+    const name = collection.plants.find(item => item.id === id)?.plant.name ?? collection.forests.find(item => item.id === id)?.name
+    if (name) confirmRemoval(name, () => {
+      if (persist({ ...collection, plants: collection.plants.filter(item => item.id !== id), forests: collection.forests.filter(item => item.id !== id) })) {
+        if (selectedForest === id) selectedForest = ''
+        renderLibrary(); schedule()
+      }
+    })
+  }
+  if (d.addOrgan) addOrgan(makeOrgan(d.addOrgan as Organ['kind']))
+  if (d.organ) { selectedOrgan = d.organ; renderEditor(true); if (isolated) schedule(true) }
+  if (d.removeColor !== undefined && plant.palette) { plant.palette.splice(Number(d.removeColor), 1); renderEditor(true); schedule() }
+  if (d.removePlacement) { placements = placements.filter(p => p.id !== d.removePlacement); renderEditor(true); schedule() }
+  if (el.classList.contains('close-dialog')) el.closest('dialog')?.close()
+  const component = plant.organs?.find(item => item.id === selectedOrgan)
+  switch (el.id) {
+    case 'add-color':
+      plant.palette = [...(plant.palette ?? []), '#bb9564']
+      plant.growth ??= { ...growthOf(plant) }
+      renderEditor(true); schedule()
+      break
+    case 'isolate-organ': isolated = !isolated; renderEditor(true); schedule(true); break
+    case 'save-organ': if (component) openSave({ kind: 'organ', organ: component }, component.name); break
+    case 'duplicate-organ': if (component) addOrgan(component); break
+    case 'remove-organ':
+      plant.organs = plant.organs?.filter(item => item.id !== selectedOrgan)
+      isolated = false; renderEditor(true); schedule(true)
+      break
+    case 'top-action':
+      if (mode === 'studio') openSave({ kind: 'plant', plant }, plant.name)
+      else openSave({ kind: 'forest' }, collection.forests.find(p => p.id === selectedForest)?.name ?? 'New Woodland')
+      break
+    case 'random-tree': case 'random-plant': installPlant(wildPlant(seed(), el.id === 'random-tree' ? 'tree' : 'plant')); break
+    case 'reroll': reseed(); break
+    case 'new-wild':
+      forest = { ...forest, source: 'wild', placement: 'random', seed: seed(), canopy: 100, fungi: 0 }
+      selectedForest = ''; snapshotPool = undefined; excluded.clear()
+      library = 'generated'; filter = 'All'; sync()
+      break
+    case 'reset':
+      if (editor === 'scene') { lighting = { ...defaultLighting }; environment = clone(mode === 'studio' ? studioEnvironment : exploreEnvironment) }
+      else if (mode === 'studio') { plant = clone(baseline); isolated = false }
+      else { forest = { ...defaultForest }; snapshotPool = undefined; excluded.clear() }
+      renderLibrary(); renderEditor(true); schedule(true)
+      break
+    case 'plant-brush': case 'place': case 'place-view': setPlacing(!placing); break
+    case 'stop-place': setPlacing(false); break
+    case 'edit-brush': if (brush) { const item = clone(brush); switchMode('studio'); installPlant(item) } break
+    case 'frame': stage?.frame(); break
+    case 'orbit': orbit = !orbit; stage?.setOrbit(orbit); el.setAttribute('aria-pressed', String(orbit)); break
+    case 'foliage': foliage = !foliage; el.setAttribute('aria-pressed', String(foliage)); schedule(); break
+    case 'guides': guides = !guides; stage?.showGrid(guides); el.setAttribute('aria-pressed', String(guides)); break
+    case 'motion': motion = !motion; el.setAttribute('aria-pressed', String(motion)); schedule(); break
+    case 'audio':
+      void audio.setEnabled(silent).then(() => {
+        silent = !silent; el.setAttribute('aria-pressed', String(!silent)); el.innerHTML = icon(silent ? 'volume-x' : 'volume-2')
+      }).catch(() => toast('Audio is unavailable.'))
+      break
+    case 'fullscreen':
+      void (document.fullscreenElement ? document.exitFullscreen() : byId('viewport').requestFullscreen()).catch(() => toast('Fullscreen is unavailable.'))
+      break
+  }
+})
+
+byId('save-form').addEventListener('submit', event => {
+  event.preventDefault()
+  const input = byId<HTMLInputElement>('save-name')
+  const name = input.value.trim()
+  if (!name || !saveAction) { input.value = ''; input.reportValidity(); return }
+  if (saveAction.kind === 'plant') {
+    const entry = { id: uid(), plant: { ...clone(saveAction.plant), name } }
+    if (!persist({ ...collection, plants: [...collection.plants, entry] })) return
+    if (mode === 'studio') { plant = clone(entry.plant); baseline = clone(plant); selected = entry.id; library = 'saved'; filter = 'All' }
+  } else if (saveAction.kind === 'organ') {
+    const entry = { ...clone(saveAction.organ), id: uid(), name }
+    if (!persist({ ...collection, organs: [...collection.organs, entry] })) return
+  } else {
+    const previous = collection.forests.find(entry => entry.id === selectedForest && entry.name === name)
+    const entry = { id: previous?.id ?? uid(), name, mode: 'forest' as const, settings: clone(forest), plants: clone(activePool()), placements: clone(placements), environment: clone(environment), lighting: clone(lighting), style }
+    if (!persist({ ...collection, forests: [...collection.forests.filter(f => f.id !== entry.id), entry] })) return
+    selectedForest = entry.id; library = 'forests'
+  }
+  byId<HTMLDialogElement>('save-dialog').close()
+  renderLibrary(); renderEditor(true); schedule()
+})
+byId('confirm-form').addEventListener('submit', event => {
+  event.preventDefault(); confirmAction?.(); byId<HTMLDialogElement>('confirm-dialog').close()
+})
+
+const host = byId('render-host')
+let pointerStart = [0, 0]
+host.addEventListener('pointerdown', event => { pointerStart = [event.clientX, event.clientY] })
+host.addEventListener('pointermove', event => {
+  if (placing && !event.buttons) stage?.showPlacement(stage.groundPoint(event.clientX, event.clientY))
+})
+host.addEventListener('pointerleave', () => stage?.showPlacement(null))
+host.addEventListener('click', event => {
+  if (!placing || !brush || Math.hypot(pointerStart[0] - event.clientX, pointerStart[1] - event.clientY) > 6) return
+  const point = stage?.groundPoint(event.clientX, event.clientY)
+  if (!point) { toast('Aim at the ground to place a specimen.'); return }
+  placements = [...placements, { id: uid(), x: point.x, z: point.z, angle: random(seed())() * 6.283, plant: clone(brush) }]
+  renderEditor(true); schedule()
+})
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    const menu = byId<HTMLDetailsElement>('export-menu')
+    if (menu.open) { menu.open = false; menu.querySelector('summary')!.focus() }
+    if (placing) setPlacing(false)
   }
 })

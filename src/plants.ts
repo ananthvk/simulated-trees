@@ -47,6 +47,7 @@ export interface Plant {
   bark: string
   growth?: Growth
   organs?: Organ[]
+  palette?: string[]
 }
 
 export const species: Record<Form, { latin: string; type: string }> = {
@@ -480,6 +481,8 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
   const wood = new T.Color(p.bark), leaf = new T.Color(p.leaf), bloom = new T.Color(g.bloom), fruit = new T.Color(g.fruitColor)
   const { architecture } = g
   const tall = architecture === 'Tree' || architecture === 'Conifer' || architecture === 'Palm'
+  const palette = [leaf, ...(p.palette ?? []).map(tint => new T.Color(tint))]
+  const leafFrom = (r: () => number) => palette[Math.floor(r() * palette.length)].clone()
   const phase = rng() * tau
   const base = (t: number) => v(h * t * (g.lean * .44 * Math.cos(phase) + Math.sin(t * 5 + phase) * g.curl * .10),
     h * t, h * t * (g.lean * .44 * Math.sin(phase) + Math.cos(t * 4 + phase) * g.curl * .10))
@@ -515,7 +518,7 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
       const y = r() * 2 - 1
       const d = Math.sqrt(1 - y * y) * Math.cbrt(r()) * radius
       const at = center.clone().add(v(Math.cos(a) * d, y * radius * .66, Math.sin(a) * d))
-      const shade = leaf.clone().offsetHSL((r() - .5) * .10, (r() - .5) * .14, (r() - .5) * .18)
+      const shade = leafFrom(r).offsetHSL((r() - .5) * .10, (r() - .5) * .14, (r() - .5) * .18)
       const length = g.leafSize * (.52 + r() * 1.05) / Math.max(.5, Math.cbrt(detail))
       if (mesh.realistic || architecture === 'Conifer') {
         mesh.leaf(at, v(Math.cos(a), y * .75 + .16, Math.sin(a)), length, length * g.leafWidth, shade, r() * tau, architecture === 'Conifer' ? 'Needle' : 'Oval', .43, mesh.ultra && detail > .32)
@@ -564,7 +567,7 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
         const inner = rim.map(point => point.clone().lerp(peak, .52).add(v(0, cap * .15, 0)))
         for (let j = 0; j < rim.length; j++) {
           const k = (j + 1) % rim.length
-          const tint = leaf.clone().multiplyScalar(.78 + r() * .38)
+          const tint = leafFrom(r).multiplyScalar(.78 + r() * .38)
           mesh.triangle(rim[j], inner[j], rim[k], tint)
           mesh.triangle(inner[j], inner[k], rim[k], tint)
           mesh.triangle(peak, inner[k], inner[j], tint)
@@ -616,7 +619,7 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
       const t = .20 + j / Math.max(1, leaves - 1) * .79
       const where = at(t)
       const size = g.leafSize * Math.max(.14, (1 - t * g.taper)) * (.56 + r() * .7)
-      const tint = leaf.clone().offsetHSL((r() - .5) * .10, 0, (r() - .5) * .16)
+      const tint = leafFrom(r).offsetHSL((r() - .5) * .10, 0, (r() - .5) * .16)
       for (const sign of fern || palm ? [-1, 1] : [j % 2 ? -1 : 1]) {
         const direction = side.clone().multiplyScalar(sign * (grass ? .42 : 1)).addScaledVector(radial, .30).add(v(0, grass ? 1.15 : .22, 0))
         if (succulent) {
@@ -647,7 +650,7 @@ export function terrainHeight(x: number, z: number, radius: number) {
     + Math.sin(x * 3.6 + z * 2.7) * radius * .008) * rim
 }
 
-export function generateTerrain(radius: number, seed: number, forest: boolean, style: RenderStyle) {
+export function generateTerrain(radius: number, seed: number, forest: boolean, style: RenderStyle, ground = '#515e34', grass = 100) {
   const rng = random(seed)
   const data = new MeshData(style)
   const steps = 84
@@ -662,7 +665,7 @@ export function generateTerrain(radius: number, seed: number, forest: boolean, s
     const x = Math.cos(a) * r, z = Math.sin(a) * r
     return v(x, terrainHeight(x, z, radius), z)
   }
-  const moss = new T.Color('#515e34')
+  const moss = new T.Color(ground)
   const soil = new T.Color('#4a3d29')
   const normal = (p: T.Vector3) => {
     const d = .025
@@ -698,13 +701,13 @@ export function generateTerrain(radius: number, seed: number, forest: boolean, s
     const x = Math.cos(a) * r, z = Math.sin(a) * r
     return v(x, terrainHeight(x, z, radius), z)
   }
-  for (let i = 0; i < (forest ? 3300 : 1700); i++) {
+  for (let i = 0; i < (forest ? 3300 : 1700) * grass / 100; i++) {
     const root = sample(.979)
     const tall = radius * (.009 + rng() ** 2 * .037) * (forest ? .77 : 1)
-    const tint = new T.Color().setHSL(.13 + rng() * .15, .26 + rng() * .26, .21 + rng() * .24)
+    const tint = moss.clone().offsetHSL((rng() - .5) * .18, (rng() - .5) * .34, -.055 + rng() * .16)
     for (let j = 0; j < 3; j++) {
       const a = rng() * tau
-      data.leaf(root, v(Math.cos(a) * .67, 1, Math.sin(a) * .67), tall * (.61 + rng() * .65), tall * (.15 + rng() * .20), tint, a)
+      data.leaf(root, v(Math.cos(a) * .67, 1, Math.sin(a) * .67), tall * (.61 + rng() * .65), tall * (.15 + rng() * .20), tint, a, 'Lance', .55, false)
     }
   }
   for (let i = 0; i < (forest ? 145 : 77); i++) {

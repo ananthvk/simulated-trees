@@ -1,7 +1,11 @@
 import * as T from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { generatePlant, generateTerrain, random, species, terrainHeight } from './plants'
-import type { Plant, RenderStyle } from './plants'
+import { generateOrgan, generatePlant, generateTerrain, terrainHeight } from './plants'
+import type { Organ, Plant, RenderStyle } from './plants'
+import { Atmosphere } from './atmosphere'
+import { Woodland } from './woodland'
+import { studioEnvironment } from './project'
+import type { Environment, ForestSettings, Mode, Placement } from './project'
 
 export interface Lighting {
   intensity: number
@@ -16,13 +20,7 @@ export const defaultLighting: Lighting = {
   intensity: 2.8, ambient: 1.8, elevation: 43, azimuth: -33, tone: '#fff0bf', shadows: true,
 }
 
-export interface Forest {
-  seed: number
-  count: number
-  radius: number
-  variation: number
-  placement: 'even' | 'random'
-}
+export type Forest = ForestSettings
 
 const material = new T.MeshStandardMaterial({ vertexColors: true, roughness: .94, side: T.DoubleSide })
 const clear = (group: T.Group) => {
@@ -37,6 +35,10 @@ export class Stage {
   private renderer: T.WebGLRenderer
   private scene = new T.Scene()
   private camera = new T.PerspectiveCamera(35, 1, .05, 450)
+  private world = new T.Group()
+  private foliageMaterial = material.clone()
+  private atmosphere = new Atmosphere(this.scene)
+  private woodland = new Woodland(this.world, this.foliageMaterial)
   private controls: OrbitControls
   private specimen = new T.Group()
   private island = new T.Group()
@@ -60,6 +62,12 @@ export class Stage {
   private forest = false
   private style: RenderStyle = 'poly'
   private dirty = true
+  private mode: Mode = 'studio'
+  private environment = { ...studioEnvironment }
+  private lastTime = 0
+  private animated = !matchMedia('(prefers-reduced-motion: reduce)').matches
+  private guides = true
+  private placementCursor = new T.Mesh(new T.RingGeometry(.36, .47, 36), new T.MeshBasicMaterial({ color: '#f1c18c', side: T.DoubleSide, depthWrite: false }))
 
   constructor(host: HTMLElement) {
     this.renderer = new T.WebGLRenderer({ alpha: true, antialias: true })
@@ -74,6 +82,7 @@ export class Stage {
     host.append(this.renderer.domElement)
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
+    this.atmosphere.animateMaterial(this.foliageMaterial)
     this.controls.enableDamping = true
     this.controls.dampingFactor = .095
     this.controls.autoRotateSpeed = .74
@@ -88,7 +97,9 @@ export class Stage {
     const fill = new T.DirectionalLight('#ccdba4', .83)
     fill.position.set(2, 7, -8)
     this.shadow.rotation.x = -Math.PI / 2
-    this.scene.add(this.specimen, this.island, this.grid, this.sun, this.sun.target, this.sky, fill)
+    this.placementCursor.rotation.x = -Math.PI / 2
+    this.placementCursor.visible = false
+    this.scene.add(this.world, this.specimen, this.island, this.grid, this.sun, this.sun.target, this.sky, fill, this.placementCursor)
     this.applyLight(this.lighting)
     this.frame()
 
@@ -101,10 +112,19 @@ export class Stage {
       this.dirty = true
     }).observe(host)
 
-    this.renderer.setAnimationLoop(() => {
+    this.renderer.setAnimationLoop((time) => {
+      const dt = Math.min(.05, Math.max(0, (time - this.lastTime) / 1000))
+      this.lastTime = time
+      if (document.hidden) return
       this.controls.update()
-      if (this.dirty) {
-        this.renderer.render(this.scene, this.camera)
+      if (this.forest && this.dirty) this.positionSun()
+      if (this.world.visible) this.dirty = this.woodland.update(this.camera) || this.dirty
+      if (this.animated) {
+        this.woodland.animate(time / 1000, this.environment.wind / 100)
+        this.atmosphere.tick(dt, this.camera, this.world.visible ? (x, z) => this.groundHeight(x, z) : undefined)
+      }
+      if (this.dirty || (this.animated && (this.environment.wind > 0 || this.environment.wildlife))) {
+        this.atmosphere.render(this.renderer, this.scene, this.camera)
         this.dirty = false
       }
     })
@@ -117,29 +137,42 @@ export class Stage {
 
   applyLight(lighting: Lighting) {
     this.lighting = { ...lighting }
-    this.sun.intensity = lighting.intensity
+    const night = this.environment.sky === 'Night'
+    this.sun.intensity = lighting.intensity * (night ? .35 : this.environment.sky === 'Overcast' ? .70 : 1)
     this.sun.color.set(lighting.tone)
-    this.sky.intensity = lighting.ambient
-    const polar = T.MathUtils.degToRad(90 - lighting.elevation)
-    const azimuth = T.MathUtils.degToRad(lighting.azimuth)
-    const target = this.height * .30
-    this.sun.target.position.set(0, target, 0)
-    this.sun.position.setFromSphericalCoords(Math.max(12, this.radius * 2.9), polar, azimuth)
-    this.sun.position.y += target
-    const extent = this.radius * 1.55 + this.height * .48
+    this.sky.intensity = lighting.ambient * (night ? .43 : 1)
+    this.positionSun()
+    const extent = this.mode === 'forest' ? 43 : this.radius * 1.55 + this.height * .48
     const shadowCam = this.sun.shadow.camera
     shadowCam.left = -extent
     shadowCam.right = extent
     shadowCam.top = extent
     shadowCam.bottom = -extent
-    shadowCam.far = extent * 5 + 20
+    shadowCam.far = extent * 5 + 90
     shadowCam.updateProjectionMatrix()
     this.sun.castShadow = lighting.shadows
+    this.atmosphere.configure({
+      sky: this.environment.sky, tint: this.environment.skyTint, fog: this.environment.fog,
+      wind: this.animated ? this.environment.wind : 0, wildlife: this.animated && this.environment.wildlife,
+      sun: this.sun.position.clone().sub(this.sun.target.position).normalize(),
+    })
     this.invalidate()
   }
 
+  private positionSun() {
+    const lighting = this.lighting
+    const polar = T.MathUtils.degToRad(90 - lighting.elevation)
+    const azimuth = T.MathUtils.degToRad(lighting.azimuth)
+    const target = this.height * .30
+    this.sun.target.position.set(this.mode === 'forest' ? this.camera.position.x : 0, target, this.mode === 'forest' ? this.camera.position.z : 0)
+    this.sun.position.setFromSphericalCoords(Math.max(12, this.radius * 2.9), polar, azimuth)
+    this.sun.position.add(this.sun.target.position)
+    this.renderer.shadowMap.needsUpdate = true
+  }
+
   showGrid(enabled: boolean) {
-    this.grid.visible = enabled
+    this.guides = enabled
+    this.grid.visible = enabled && this.island.visible
     this.dirty = true
   }
 
@@ -148,11 +181,20 @@ export class Stage {
   }
 
   frame() {
+    if (this.forest) {
+      this.controls.target.set(0, 7, 0)
+      this.camera.position.set(32, 24, 38)
+      this.controls.minDistance = 2
+      this.controls.maxDistance = 240
+      this.controls.update()
+      this.dirty = true
+      return
+    }
     const y = this.forest ? this.height * .23 : this.height * .48
     this.controls.target.set(0, y, 0)
     const distance = Math.max(this.height * 2.95, this.radius * (this.forest ? 4.18 : 4.12))
     const angle = this.forest ? .56 : .22
-    const direction = new T.Vector3(.59, angle, .80).normalize()
+    const direction = new T.Vector3(.59, this.environment.ground === 'Field' && !this.forest ? .08 : angle, .80).normalize()
     if (this.forest) direction.set(.56, .69, .73).normalize()
     this.camera.position.copy(direction.multiplyScalar(distance)).add(this.controls.target)
     this.controls.minDistance = Math.max(.6, this.radius * .39)
@@ -162,12 +204,12 @@ export class Stage {
   }
 
   private makeIsland(radius: number, seed: number, forest: boolean) {
-    const key = `${radius}:${seed}:${forest}:${this.style}`
+    const key = `${radius}:${seed}:${forest}:${this.style}:${this.environment.groundTint}:${this.environment.grass}`
     if (this.islandKey === key) return
     this.islandKey = key
     this.shadow.removeFromParent()
     clear(this.island)
-    const terrain = new T.Mesh(generateTerrain(radius, seed, forest, this.style), material)
+    const terrain = new T.Mesh(generateTerrain(radius, seed, forest, this.style, this.environment.groundTint, this.environment.grass), this.foliageMaterial)
     terrain.name = 'Terrain'
     terrain.receiveShadow = true
     this.island.add(terrain)
@@ -203,75 +245,111 @@ export class Stage {
 
   setStyle(style: RenderStyle) {
     this.style = style
-    this.renderer.toneMappingExposure = style === 'realistic' ? 1.02 : 1.10
-    this.sun.shadow.normalBias = style === 'realistic' ? .021 : .036
-    this.sun.shadow.intensity = style === 'realistic' ? .69 : .82
+    this.renderer.toneMappingExposure = style === 'poly' ? 1.10 : 1.06
+    this.sun.shadow.normalBias = style === 'poly' ? .036 : .021
+    this.sun.shadow.intensity = style === 'poly' ? .82 : .69
   }
 
-  plant(plant: Plant, reframe: boolean, leafy: boolean) {
+  setView(mode: Mode, environment: Environment, animated: boolean) {
+    this.mode = mode
+    this.environment = { ...environment }
+    this.animated = animated
+    this.forest = mode !== 'studio'
+    this.camera.fov = mode === 'forest' ? 54 : 35
+    this.camera.updateProjectionMatrix()
+    this.world.visible = mode === 'forest' || environment.ground === 'Field'
+    this.island.visible = !this.world.visible && environment.ground === 'Island'
+    this.grid.visible = this.guides && this.island.visible
+    if (!this.world.visible) this.woodland.clear()
+    this.applyLight(this.lighting)
+  }
+
+  private groundHeight(x: number, z: number) {
+    if (this.world.visible) return this.woodland.heightAt(x, z)
+    return this.island.visible ? terrainHeight(x, z, this.radius) : 0
+  }
+
+  groundPoint(clientX: number, clientY: number) {
+    if (this.mode === 'studio') return null
+    const { left, top, width, height } = this.renderer.domElement.getBoundingClientRect()
+    const at = new T.Vector2(2 * (clientX - left) / width - 1, 1 - 2 * (clientY - top) / height)
+    const ray = new T.Raycaster()
+    ray.setFromCamera(at, this.camera)
+    const point = new T.Vector3()
+    const limit = this.mode === 'forest' ? 105 : 350
+    for (let t = .4; t < limit; t += .8) {
+      ray.ray.at(t, point)
+      if (point.y > this.groundHeight(point.x, point.z)) continue
+      let low = t - .8, high = t
+      for (let i = 0; i < 8; i++) {
+        const mid = (low + high) * .5
+        ray.ray.at(mid, point)
+        if (point.y > this.groundHeight(point.x, point.z)) low = mid
+        else high = mid
+      }
+      ray.ray.at(high, point)
+      if (this.island.visible && Math.hypot(point.x, point.z) > this.radius * .96) return null
+      return point
+    }
+    return null
+  }
+
+  showPlacement(point: T.Vector3 | null) {
+    this.placementCursor.visible = Boolean(point)
+    if (point) this.placementCursor.position.copy(point).y += .04
+    this.dirty = true
+  }
+
+  plant(plant: Plant, reframe: boolean, leafy: boolean, organ?: Organ) {
     this.forest = false
     this.height = plant.height
     this.radius = Math.max(plant.spread * .61, plant.height * .38)
-    this.makeIsland(this.radius, 77241, false)
+    if (this.island.visible) this.makeIsland(this.radius, 77241, false)
+    if (this.world.visible) this.woodland.configure({ seed: 77241, plants: [], style: this.style, foliage: leafy, populate: false, wooded: false, ground: this.environment.groundTint, density: 0, grass: this.environment.grass })
     clear(this.specimen)
-    const specimen = new T.Mesh(generatePlant(plant, 1, leafy, this.style), material)
-    specimen.name = plant.name
-    specimen.position.y = terrainHeight(0, 0, this.radius)
+    const specimen = new T.Mesh(organ ? generateOrgan(organ, plant.seed, this.style) : generatePlant(plant, 1, leafy, this.style), this.foliageMaterial)
+    specimen.name = organ?.name ?? plant.name
+    specimen.position.y = this.groundHeight(0, 0)
     specimen.castShadow = true
     specimen.receiveShadow = true
     this.specimen.add(specimen)
+    if (organ) {
+      this.height = Math.max(.12, organ.size * 1.4)
+      this.radius = Math.max(.14, organ.size * 1.35)
+      this.island.visible = false
+      this.grid.visible = false
+      this.world.visible = false
+      specimen.position.y = 0
+    }
     this.applyLight(this.lighting)
     if (reframe) this.frame()
   }
 
-  grove(plants: Plant[], settings: Forest, reframe: boolean, leafy: boolean) {
+  grove(plants: Plant[], settings: Forest, reframe: boolean, leafy: boolean, manual: Placement[] = []) {
     this.forest = true
-    this.radius = settings.radius
+    this.radius = 35
     this.height = Math.max(2, ...plants.map(plant => plant.height))
-    this.makeIsland(this.radius, settings.seed, true)
+    if (this.island.visible) this.makeIsland(this.radius, settings.seed, true)
+    if (this.world.visible) {
+      this.woodland.configure({
+        seed: settings.seed, plants, style: this.style, foliage: leafy,
+        populate: this.mode === 'forest' && settings.placement !== 'manual', wooded: this.mode === 'forest',
+        ground: this.environment.groundTint, density: (settings.source === 'wild' ? settings.population : settings.count) / 50, spacing: settings.spacing,
+        canopy: settings.canopy, fungi: settings.fungi, grass: this.environment.grass,
+      })
+    }
     clear(this.specimen)
-    let varieties = 0
-    if (plants.length) {
-      const rng = random(settings.seed)
-      const rotation = rng() * Math.PI * 2
-      const placements: T.Matrix4[][] = plants.map(() => [])
-      const spread = Math.min(settings.radius * .87, settings.radius - 1.1)
-      const scattered = settings.placement === 'random'
-      for (let i = 0; i < settings.count; i++) {
-        const a = scattered ? rng() * Math.PI * 2 : i * 2.399963 + rotation + (rng() - .5) * .44
-        const r = scattered ? Math.sqrt(rng()) * spread
-          : Math.sqrt((i + .55) / settings.count) * spread * (.89 + rng() * .14)
-        const x = Math.cos(a) * r, z = Math.sin(a) * r
-        const type = scattered ? Math.floor(rng() * plants.length) : i % plants.length
-        const plant = plants[type]
-        const scale = (species[plant.form].type === 'Tree' ? .63 : .93) * (1 + (rng() - .5) * settings.variation * .019)
-        const placement = new T.Object3D()
-        placement.position.set(x, terrainHeight(x, z, settings.radius), z)
-        placement.rotation.y = rng() * Math.PI * 2
-        placement.scale.setScalar(scale)
-        placement.updateMatrix()
-        placements[type].push(placement.matrix)
-      }
-      const cost = placements.reduce((sum, matrices, i) => {
-        const plant = plants[i]
-        if (species[plant.form].type !== 'Tree') return sum
-        return sum + matrices.length * plant.branches * (plant.density + 25) * (this.style === 'realistic' ? 220 : 125)
-      }, 0)
-      const detail = Math.max(.06, Math.min(.40, 2_800_000 / cost))
-      for (const [i, matrices] of placements.entries()) {
-        if (!matrices.length) continue
-        varieties++
-        const batch = new T.InstancedMesh(generatePlant(plants[i], detail, leafy, this.style), material, matrices.length)
-        batch.name = plants[i].name
-        matrices.forEach((matrix, j) => batch.setMatrixAt(j, matrix))
-        batch.castShadow = true
-        batch.receiveShadow = true
-        this.specimen.add(batch)
-      }
+    for (const item of manual) {
+      const specimen = new T.Mesh(generatePlant(item.plant, .34, leafy, this.style), this.foliageMaterial)
+      specimen.name = item.plant.name
+      specimen.position.set(item.x, this.groundHeight(item.x, item.z), item.z)
+      specimen.rotation.y = item.angle
+      specimen.castShadow = true
+      specimen.receiveShadow = true
+      this.specimen.add(specimen)
     }
     this.applyLight(this.lighting)
     if (reframe) this.frame()
-    return varieties
   }
 
   stats() {
@@ -306,7 +384,7 @@ export class Stage {
 
     try {
       renderer.setDrawingBufferSize(canvas.width, canvas.height, 1)
-      renderer.render(this.scene, this.camera)
+      this.atmosphere.render(renderer, this.scene, this.camera)
       context.drawImage(renderer.domElement, 0, 0)
     } finally {
       renderer.setDrawingBufferSize(width, height, ratio)
@@ -323,19 +401,24 @@ export class Stage {
       const terrain = this.island.children.find(child => child.name === 'Terrain')
       if (terrain) model.add(terrain.clone())
     }
-    for (const source of this.specimen.children) {
+    const sources = [...this.specimen.children]
+    if (this.world.visible && this.forest) this.world.traverse(object => {
+      if (object instanceof T.Mesh && (object.name.startsWith('Terrain') || object.name.startsWith('Plant'))) sources.push(object)
+    })
+    for (const source of sources) {
       if (source instanceof T.InstancedMesh) {
         const matrix = new T.Matrix4()
         for (let i = 0; i < source.count; i++) {
           const specimen = new T.Mesh(source.geometry, source.material)
           specimen.name = `${source.name} ${i + 1}`
           source.getMatrixAt(i, matrix)
-          matrix.decompose(specimen.position, specimen.quaternion, specimen.scale)
+          matrix.premultiply(source.matrixWorld).decompose(specimen.position, specimen.quaternion, specimen.scale)
           model.add(specimen)
         }
       } else if (source instanceof T.Mesh) {
         const specimen = source.clone()
-        specimen.position.y = 0
+        if (this.forest) source.matrixWorld.decompose(specimen.position, specimen.quaternion, specimen.scale)
+        else specimen.position.y = 0
         model.add(specimen)
       }
     }
