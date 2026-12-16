@@ -1,0 +1,717 @@
+import * as T from 'three'
+
+export type Form = 'oak' | 'pine' | 'cherry' | 'fern' | 'grass' | 'daisy' | 'wild'
+export type RenderStyle = 'poly' | 'realistic' | 'ultra'
+export const architectures = ['Tree', 'Conifer', 'Palm', 'Shrub', 'Herb', 'Fern', 'Grass', 'Vine', 'Succulent', 'Fungus'] as const
+export type Architecture = typeof architectures[number]
+export const bladeShapes = ['Oval', 'Lance', 'Lobed', 'Serrated', 'Needle', 'Round', 'Heart'] as const
+export interface Organ {
+  id: string
+  name: string
+  kind: 'Leaf' | 'Flower' | 'Fruit' | 'Cap'
+  shape: typeof bladeShapes[number]
+  location: 'Tips' | 'Sides' | 'Base'
+  color: string
+  size: number
+  width: number
+  quantity: number
+  curl: number
+}
+export interface Growth {
+  architecture: Architecture
+  tiers: number
+  curl: number
+  lean: number
+  taper: number
+  roots: number
+  leafSize: number
+  leafWidth: number
+  flowers: number
+  petals: number
+  bloomSize: number
+  bloom: string
+  fruit: number
+  fruitSize: number
+  fruitColor: string
+}
+export interface Plant {
+  form: Form
+  name: string
+  seed: number
+  height: number
+  spread: number
+  branches: number
+  density: number
+  trunk: number
+  leaf: string
+  bark: string
+  growth?: Growth
+  organs?: Organ[]
+}
+
+export const species: Record<Form, { latin: string; type: string }> = {
+  oak: { latin: 'Quercus robur', type: 'Tree' },
+  pine: { latin: 'Pinus sylvestris', type: 'Tree' },
+  cherry: { latin: 'Prunus serrulata', type: 'Tree' },
+  fern: { latin: 'Dryopteris filix-mas', type: 'Plant' },
+  grass: { latin: 'Nassella tenuissima', type: 'Grass' },
+  daisy: { latin: 'Leucanthemum vulgare', type: 'Flower' },
+  wild: { latin: '', type: 'Tree' },
+}
+
+export const presets: Plant[] = [
+  { form: 'oak', name: 'English Oak', seed: 42817, height: 7.2, spread: 6.4, branches: 9, density: 76, trunk: .58, leaf: '#739048', bark: '#705439' },
+  { form: 'pine', name: 'Alpine Pine', seed: 31456, height: 8.4, spread: 4.2, branches: 12, density: 72, trunk: .38, leaf: '#4b724d', bark: '#6c4c36' },
+  { form: 'cherry', name: 'Cherry Blossom', seed: 12186, height: 6.5, spread: 7, branches: 8, density: 81, trunk: .51, leaf: '#d8849b', bark: '#65483f' },
+  { form: 'fern', name: 'Woodland Fern', seed: 7614, height: 1.9, spread: 3.3, branches: 10, density: 75, trunk: .16, leaf: '#709c43', bark: '#57763c' },
+  { form: 'grass', name: 'Meadow Grass', seed: 57912, height: 1.5, spread: 2, branches: 17, density: 73, trunk: .13, leaf: '#84994f', bark: '#b9a36f' },
+  { form: 'daisy', name: 'Wild Daisy', seed: 2511, height: 1.7, spread: 1.8, branches: 12, density: 70, trunk: .14, leaf: '#f8edcd', bark: '#587937' },
+]
+
+export function random(seed: number) {
+  let state = seed | 0
+  return () => {
+    state = (state + 0x6D2B79F5) | 0
+    let n = Math.imul(state ^ (state >>> 15), 1 | state)
+    n ^= n + Math.imul(n ^ (n >>> 7), 61 | n)
+    return ((n ^ (n >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+export function growthOf(plant: Plant): Growth {
+  const defaults: Record<Form, Architecture> = { oak: 'Tree', pine: 'Conifer', cherry: 'Tree', wild: 'Tree', fern: 'Fern', grass: 'Grass', daisy: 'Herb' }
+  return plant.growth ?? {
+    architecture: defaults[plant.form], tiers: 5, curl: .38, lean: .16, taper: .58, roots: 6,
+    leafSize: .24, leafWidth: .62, flowers: plant.form === 'cherry' ? 72 : plant.form === 'daisy' ? 100 : 0,
+    petals: 6, bloomSize: .12, bloom: plant.form === 'cherry' || plant.form === 'daisy' ? plant.leaf : '#e3a9ac',
+    fruit: 0, fruitSize: .08, fruitColor: '#bc4a32',
+  }
+}
+
+const v = (x: number, y: number, z: number) => new T.Vector3(x, y, z)
+const up = v(0, 1, 0)
+const golden = Math.PI * (3 - Math.sqrt(5))
+const tau = Math.PI * 2
+const lobe = new T.IcosahedronGeometry(1, 0).getAttribute('position')
+const stone = new T.IcosahedronGeometry(1, 1).getAttribute('position')
+const leafShape = [
+  v(0, 0, 0), v(-.42, .30, .08), v(0, .48, .22),
+  v(-.42, .30, .08), v(0, 1, 0), v(0, .48, .22),
+  v(0, .48, .22), v(0, 1, 0), v(.42, .30, .08),
+  v(0, 0, 0), v(0, .48, .22), v(.42, .30, .08),
+]
+
+class MeshData {
+  positions: number[] = []
+  colors: number[] = []
+  private smooth: { offset: number; a: T.Vector3; b: T.Vector3; c: T.Vector3 }[] = []
+  readonly realistic: boolean
+  readonly ultra: boolean
+
+  constructor(style: RenderStyle) {
+    this.realistic = style !== 'poly'
+    this.ultra = style === 'ultra'
+  }
+
+  triangle(a: T.Vector3, b: T.Vector3, c: T.Vector3, color: T.Color, normals?: [T.Vector3, T.Vector3, T.Vector3]) {
+    if (normals) this.smooth.push({ offset: this.positions.length, a: normals[0], b: normals[1], c: normals[2] })
+    for (const p of [a, b, c]) {
+      this.positions.push(p.x, p.y, p.z)
+      this.colors.push(color.r, color.g, color.b)
+    }
+  }
+
+  tube(points: T.Vector3[], start: number, end: number, color: T.Color, rng: () => number, sides = 7) {
+    const ring = points.map((point, i) => {
+      const tangent = points[Math.min(i + 1, points.length - 1)].clone().sub(points[Math.max(i - 1, 0)]).normalize()
+      const side = v(0, 0, 1).cross(tangent).normalize()
+      const other = tangent.clone().cross(side)
+      const radius = T.MathUtils.lerp(start, end, i / (points.length - 1))
+      return Array.from({ length: sides }, (_, j) => {
+        const a = j * tau / sides
+        const r = radius * (.88 + .24 * rng())
+        return point.clone().addScaledVector(side, r * Math.cos(a)).addScaledVector(other, r * Math.sin(a))
+      })
+    })
+    const grain = Array.from({ length: sides }, () => .62 + rng() * .66)
+    const shade = new T.Color()
+    for (let i = 0; i < ring.length - 1; i++) {
+      for (let j = 0; j < sides; j++) {
+        const k = (j + 1) % sides
+        shade.copy(color).multiplyScalar(grain[j] * (.91 + rng() * .2))
+        if (this.realistic) {
+          const sample = (level: number, f: number) => {
+            const left = ring[level][j].clone().sub(points[level])
+            const right = ring[level][k].clone().sub(points[level])
+            const normal = left.clone().lerp(right, f).normalize()
+            const grainDepth = 1 - .065 * Math.sin(f * Math.PI) ** 2
+            const vertex = points[level].clone().addScaledVector(normal, T.MathUtils.lerp(left.length(), right.length(), f) * grainDepth)
+            return { vertex, normal }
+          }
+          for (let n = 0; n < 3; n++) {
+            const aa = sample(i, n / 3), bb = sample(i, (n + 1) / 3)
+            const cc = sample(i + 1, n / 3), dd = sample(i + 1, (n + 1) / 3)
+            const strip = shade.clone().multiplyScalar([.93, .73, 1.10][n])
+            this.triangle(aa.vertex, bb.vertex, cc.vertex, strip, [aa.normal, bb.normal, cc.normal])
+            this.triangle(bb.vertex, dd.vertex, cc.vertex, strip, [bb.normal, dd.normal, cc.normal])
+            if (i === ring.length - 2) this.triangle(cc.vertex, dd.vertex, points[i + 1], strip)
+          }
+          continue
+        }
+        this.triangle(ring[i][j], ring[i][k], ring[i + 1][j], shade)
+        this.triangle(ring[i][k], ring[i + 1][k], ring[i + 1][j], shade)
+        if (i === ring.length - 2) this.triangle(ring[i + 1][j], ring[i + 1][k], points[i + 1], shade)
+      }
+    }
+  }
+
+  poly(point: T.Vector3, scale: T.Vector3, color: T.Color, rng: () => number, shape = lobe) {
+    const q = new T.Quaternion().setFromEuler(new T.Euler(rng() * .55, rng() * tau, rng() * .55))
+    const shade = new T.Color()
+    for (let i = 0; i < shape.count; i += 3) {
+      const vertex = (j: number) => new T.Vector3().fromBufferAttribute(shape, j).multiply(scale).applyQuaternion(q).add(point)
+      shade.copy(color).multiplyScalar(.83 + rng() * .29)
+      this.triangle(vertex(i), vertex(i + 1), vertex(i + 2), shade)
+    }
+  }
+
+  leaf(point: T.Vector3, direction: T.Vector3, length: number, width: number, color: T.Color, twist = 0,
+    shape: Organ['shape'] = 'Oval', bend = .5, intricate = this.ultra) {
+    const q = new T.Quaternion().setFromUnitVectors(up, direction.clone().normalize())
+    q.multiply(new T.Quaternion().setFromAxisAngle(up, twist))
+    const shaded = color.clone().multiplyScalar(.81)
+    if (intricate) {
+      const steps = 13
+      const vertex = (x: number, y: number, z: number) => v(x * width, y * length, z * width).applyQuaternion(q).add(point)
+      const rows = Array.from({ length: steps + 1 }, (_, i) => {
+        const t = i / steps
+        const envelope = Math.sin(t * Math.PI)
+        const profile = shape === 'Needle' ? envelope * .17
+          : shape === 'Lance' ? envelope ** 1.3 * (1.04 - t * .38)
+          : shape === 'Lobed' ? envelope * (.64 + Math.cos(i * 2.85) * .26)
+          : shape === 'Serrated' ? envelope * (i % 2 ? .64 : .95)
+          : shape === 'Round' ? envelope ** .59
+          : shape === 'Heart' ? envelope ** .63 * (1.19 - t * .62) : envelope
+        const breadth = profile * .55
+        const ridge = bend * (Math.sin(t * Math.PI * .86) * .48 + t * t * .38)
+        return { t, breadth, ridge }
+      })
+      const middle = color.clone().multiplyScalar(1.22)
+      const marker = Math.min(.021, .07 / steps)
+      for (let i = 0; i < steps; i++) {
+        const a = rows[i], b = rows[i + 1]
+        for (const side of [-1, 1]) {
+          const rimA = vertex(side * a.breadth, a.t, a.ridge - a.breadth * .57)
+          const rimB = vertex(side * b.breadth, b.t, b.ridge - b.breadth * .57)
+          const ridgeA = vertex(0, a.t, a.ridge), ridgeB = vertex(0, b.t, b.ridge)
+          const tint = (side === -1 ? color : shaded).clone().multiplyScalar(.92 + Math.sin(i * .9) * .07)
+          if (i) this.triangle(ridgeA, rimA, ridgeB, tint)
+          if (i < steps - 1) this.triangle(rimA, rimB, ridgeB, tint)
+          if (!intricate || side > 0 || i === 0 || i === steps - 1) continue
+          const veinA = vertex(marker, a.t, a.ridge + .004), veinB = vertex(marker * .70, b.t, b.ridge + .004)
+          this.triangle(vertex(0, a.t, a.ridge + .004), veinA, veinB, middle)
+          this.triangle(vertex(0, a.t, a.ridge + .004), veinB, vertex(0, b.t, b.ridge + .004), middle)
+        }
+      }
+      return
+    }
+    if (this.realistic) {
+      const vertex = (x: number, y: number, z: number) => v(x * width, y * length, z * width).applyQuaternion(q).add(point)
+      const rows = [
+        [0, 0, 0], [.21, .20, .16], [.54, .44, .32], [.40, .69, .35], [.22, .85, .25], [0, 1, .03],
+      ]
+      for (let i = 0; i < rows.length - 1; i++) {
+        const [w, y, ridge] = rows[i]
+        const [w2, y2, ridge2] = rows[i + 1]
+        const a = vertex(0, y, ridge), b = vertex(0, y2, ridge2)
+        for (const side of [-1, 1]) {
+          const c = vertex(side * w, y, ridge * .27), d = vertex(side * w2, y2, ridge2 * .27)
+          const tint = side === -1 ? color : shaded
+          if (w) this.triangle(a, c, b, tint)
+          if (w2) this.triangle(c, d, b, tint)
+        }
+      }
+      return
+    }
+    const vertices = leafShape.map(p => v(p.x * width, p.y * length, p.z * width).applyQuaternion(q).add(point))
+    for (let i = 0; i < vertices.length; i += 3)
+      this.triangle(vertices[i], vertices[i + 1], vertices[i + 2], i < 6 ? color : shaded)
+  }
+
+  geometry() {
+    const geometry = new T.BufferGeometry()
+    geometry.setAttribute('position', new T.Float32BufferAttribute(this.positions, 3))
+    geometry.setAttribute('color', new T.Float32BufferAttribute(this.colors, 3))
+    geometry.computeVertexNormals()
+    const normals = geometry.getAttribute('normal')
+    for (const { offset, a, b, c } of this.smooth) {
+      const index = offset / 3
+      normals.setXYZ(index, a.x, a.y, a.z)
+      normals.setXYZ(index + 1, b.x, b.y, b.z)
+      normals.setXYZ(index + 2, c.x, c.y, c.z)
+    }
+    return geometry
+  }
+}
+
+function tree(p: Plant, mesh: MeshData, rng: () => number, detail: number, leafy: boolean) {
+  const h = p.height
+  const w = p.spread
+  const pine = p.form === 'pine'
+  const cherry = p.form === 'cherry'
+  const wildShape = p.form === 'wild' ? random(p.seed ^ 0x47ad908a) : undefined
+  const crownStart = wildShape ? .16 + wildShape() * .43 : .27
+  const crownTaper = wildShape ? .04 + wildShape() * .33 : .24
+  const boughLift = wildShape ? .13 + wildShape() * .31 : .32
+  const crownBulge = wildShape ? .54 + wildShape() * .56 : .75
+  const wood = new T.Color(p.bark)
+  const leaf = new T.Color(p.leaf)
+  const stemLean = (rng() - .5) * h * .16
+  const bend = (rng() - .5) * h * .095
+  const stem = (t: number) => v(stemLean * t + Math.sin(t * 6.7) * h * .035 * t, t * h, bend * t + Math.sin(t * 8) * h * .025 * t)
+  const foliageSeed = () => Math.floor(rng() * 4294967296)
+  const foliage = (center: T.Vector3, radius: number, squash: number) => {
+    const rng = random(foliageSeed())
+    if (!leafy) return
+    if (mesh.realistic) {
+      const count = Math.round((34 + p.density * 1.50) * detail)
+      const leaves = Array.from({ length: count }, () => {
+        const angle = rng() * tau
+        const y = rng() * 2 - 1
+        const r = Math.cbrt(rng())
+        const hor = Math.sqrt(1 - y * y) * r
+        const position = center.clone().add(v(Math.cos(angle) * hor * radius, y * r * radius * squash, Math.sin(angle) * hor * radius))
+        const tint = leaf.clone().offsetHSL((rng() - .5) * .055, (rng() - .5) * .086, (rng() - .47) * .135)
+          .multiplyScalar(.79 + rng() * .3 + Math.max(0, y) * .18)
+        const size = radius * (.15 + rng() * .21) / Math.cbrt(detail)
+        const direction = v(Math.cos(angle) + (rng() - .5), (rng() - .35) * 1.3, Math.sin(angle) + (rng() - .5))
+        return { position, tint, size, direction, twist: rng() * tau }
+      })
+      for (const { position, tint, size, direction, twist } of leaves) {
+        mesh.leaf(position, direction, size, size * (pine ? .22 : .84), tint, twist)
+        if (pine) mesh.leaf(position, direction.clone().add(v(.3, .4, -.2)), size * .82, size * .16, tint, twist + 1.3)
+        if (cherry) mesh.leaf(position, direction.clone().negate(), size * .54, size * .62, tint, twist)
+      }
+      return
+    }
+    const count = Math.round((pine ? 14 + p.density * .37 : 12 + p.density * .87) * detail)
+    const core = leaf.clone().multiplyScalar(.42 + rng() * .27)
+    const coreRadius = radius * (.20 + p.density * .0049)
+    mesh.poly(center, v(coreRadius, coreRadius * squash, coreRadius), core, rng)
+    for (let i = 0; i < count; i++) {
+      const angle = rng() * tau
+      const y = rng() * 2 - 1
+      const r = Math.cbrt(rng())
+      const hor = Math.sqrt(1 - y * y) * r
+      const at = center.clone().add(v(Math.cos(angle) * hor * radius, y * r * radius * squash, Math.sin(angle) * hor * radius))
+      const tint = leaf.clone().offsetHSL((rng() - .48) * (cherry ? .078 : .094), (rng() - .5) * .10, (rng() - .45) * .17)
+      tint.multiplyScalar(.72 + rng() * .40 + Math.max(0, y) * .19)
+      const size = radius * (.092 + rng() * .164) / Math.cbrt(detail)
+      mesh.poly(at, v(size, size * (.48 + .36 * rng()), size * (.67 + .4 * rng())), tint, rng)
+      if (detail > .7 && i % 2 === 0)
+        mesh.leaf(at, v(rng() - .5, rng() * .75, rng() - .5), size * 2, size, tint, rng() * tau)
+    }
+  }
+  const trunkTop = pine ? .99 : .93
+  mesh.tube(Array.from({ length: 15 }, (_, i) => stem(i * trunkTop / 14)), p.trunk * .62, .014, wood, rng, 12)
+  for (let i = 0; i < 7; i++) {
+    const angle = i * tau / 7 + rng() * .43
+    const reach = p.trunk * (1.2 + rng() * 1.15)
+    const radial = v(Math.cos(angle), 0, Math.sin(angle))
+    mesh.tube([v(0, p.trunk * .9, 0), radial.clone().multiplyScalar(reach * .44).setY(p.trunk * .25), radial.multiplyScalar(reach).setY(.015)], p.trunk * .29, .015, wood, rng)
+  }
+  const phase = rng() * tau
+  if (pine) {
+    const tiers = Math.round(2 + p.branches * .46)
+    for (let i = 0; i < tiers; i++) {
+      const t = i / Math.max(1, tiers - 1)
+      const arms = i < tiers * .55 ? 5 : 4
+      for (let j = 0; j < arms; j++) {
+        const angle = phase + i * golden + j * tau / arms + (rng() - .5) * .31
+        const radial = v(Math.cos(angle), 0, Math.sin(angle))
+        const side = v(-radial.z, 0, radial.x)
+        const base = stem(.25 + t * .66 + (rng() - .5) * .025)
+        const reach = w * (.47 - t * .39) * (.84 + rng() * .30)
+        const elbow = base.clone().addScaledVector(radial, reach * .56).add(v(0, -.07 * reach, 0))
+        const tip = base.clone().addScaledVector(radial, reach).add(v(0, .20 * reach, 0))
+        const needleRadius = Math.max(w * .055, reach * .30)
+        mesh.tube([base, elbow, tip], p.trunk * .20 * (1 - t * .79), .004, wood, rng, 6)
+        for (let k = 0; k < 3; k++) {
+          const offset = (k - 1) * reach * .24
+          const needle = elbow.clone().lerp(tip, k === 1 ? .96 : .29)
+            .addScaledVector(side, offset).add(v(0, needleRadius * .29, 0))
+          foliage(needle, needleRadius * (.90 + rng() * .25), .53)
+        }
+      }
+    }
+    foliage(stem(.985), w * .11, 1.16)
+    foliage(stem(.944), w * .16, .90)
+    return
+  }
+  for (let i = 0; i < p.branches; i++) {
+    const t = i / Math.max(1, p.branches - 1)
+    const angle = i * golden + phase + (rng() - .5) * .44
+    const radial = v(Math.cos(angle), 0, Math.sin(angle))
+    const lateral = v(-radial.z, 0, radial.x)
+    const start = stem(crownStart + t * (.80 - crownStart))
+    const reach = w * (.45 - t * crownTaper) * (.83 + rng() * .27)
+    const lift = h * (boughLift - t * boughLift * .5625) * (.80 + rng() * .38)
+    const at = (f: number) => start.clone().addScaledVector(radial, reach * f)
+      .addScaledVector(lateral, Math.sin(f * 3.7) * reach * .16).add(v(0, lift * (f ** .79), 0))
+    const radius = p.trunk * .36 * (1 - t * .67)
+    mesh.tube(Array.from({ length: 6 }, (_, j) => at(j / 5)), radius, .010, wood, rng)
+    const offshoots = 6
+    for (let j = 0; j < offshoots; j++) {
+      const f = .31 + j * (.69 / (offshoots - 1))
+      const origin = at(f)
+      const sign = j % 2 ? 1 : -1
+      const fan = reach * .37 * (1.19 - .68 * f) * (.77 + rng() * .5)
+      const tip = origin.clone().addScaledVector(lateral, sign * fan).addScaledVector(radial, reach * (.04 + .16 * rng()))
+      tip.y += h * (.045 + rng() * .074)
+      const middle = origin.clone().lerp(tip, .56).add(v(0, -.05, 0))
+      mesh.tube([origin, middle, tip], radius * (.43 - .20 * f), .006, wood, rng, 5)
+      const size = w * (.106 + rng() * .051) * (1 - t * .19)
+      const direction = tip.clone().sub(middle).normalize()
+      foliage(tip, size, crownBulge)
+      if (j % 2 === 0) {
+        const bud = tip.clone().addScaledVector(direction, size * .72).add(v(0, size * .38, 0))
+        mesh.tube([middle, tip, bud], radius * .11, .003, wood, rng, 4)
+        foliage(bud, size * .72, crownBulge)
+      }
+    }
+  }
+  foliage(stem(.90), w * .16, .90)
+}
+
+function understory(p: Plant, mesh: MeshData, rng: () => number, leafy: boolean) {
+  const h = p.height
+  const w = p.spread
+  const foliage = new T.Color(p.leaf)
+  const stem = new T.Color(p.bark)
+  const count = Math.max(3, Math.round(p.branches * (p.form === 'grass' ? 1 + p.density / 35 : 1)))
+  for (let i = 0; i < count; i++) {
+    const angle = golden * i + rng() * .30
+    const radial = v(Math.sin(angle), 0, Math.cos(angle))
+    const side = v(-radial.z, 0, radial.x)
+    const rise = h * (.48 + rng() * .52)
+    const reach = w * (.13 + rng() * .37)
+    const out = (t: number) => radial.clone().multiplyScalar(reach * t ** 1.55).setY(rise * (p.form === 'fern' ? Math.sin(t * 2.05) : t))
+    const tint = foliage.clone().offsetHSL((rng() - .5) * .13, (rng() - .5) * .18, (rng() - .5) * .21)
+    const points = Array.from({ length: 10 }, (_, j) => out(j / 9))
+    if (p.form === 'grass') {
+      for (let j = 0; leafy && j < points.length - 1; j++) {
+        const width = p.trunk * .47 * (1 - j / 9)
+        const topWidth = p.trunk * .47 * (1 - (j + 1) / 9)
+        const a = points[j], b = points[j + 1]
+        const left = a.clone().addScaledVector(side, -width)
+        const right = a.clone().addScaledVector(side, width)
+        const leftTop = b.clone().addScaledVector(side, -topWidth)
+        const rightTop = b.clone().addScaledVector(side, topWidth)
+        mesh.triangle(left, a, b, tint)
+        mesh.triangle(left, b, leftTop, tint)
+        const shade = tint.clone().multiplyScalar(.75)
+        mesh.triangle(a, right, rightTop, shade)
+        mesh.triangle(a, rightTop, b, shade)
+      }
+      if (i % 6 === 0) {
+        const tip = points[9].clone().add(v(0, rise * .23, 0))
+        mesh.tube([points[7], points[9], tip], .012, .003, stem, rng, 5)
+        const seedHead = random(Math.floor(rng() * 4294967296))
+        if (leafy) mesh.poly(tip, v(.033, h * .10, .033), stem, seedHead)
+      }
+    } else {
+      mesh.tube(points, p.trunk * (p.form === 'fern' ? .16 : .105), .003, stem, rng, 5)
+      const pairs = Math.round(3 + p.density * (p.form === 'fern' ? .15 : .04))
+      for (let j = 0; leafy && j < pairs; j++) {
+        const t = .16 + j / pairs * (p.form === 'fern' ? .81 : .57)
+        const size = Math.sin(t * Math.PI) ** .75 * w * (p.form === 'fern' ? .16 : .095)
+        for (const sign of [-1, 1]) {
+          const direction = side.clone().multiplyScalar(sign).addScaledVector(radial, .52).add(v(0, .22, 0))
+          mesh.leaf(out(t), direction, size, size * .49, p.form === 'fern' ? tint : stem, sign * 1.25)
+        }
+      }
+      if (p.form === 'daisy') {
+        const blossom = random(Math.floor(rng() * 4294967296))
+        if (!leafy) continue
+        const tip = out(1)
+        const radius = h * (.08 + .065 * blossom())
+        const petals = Math.round(7 + p.density * .115)
+        for (let j = 0; j < petals; j++) {
+          const a = j * tau / petals
+          const direction = v(Math.sin(a), -.14 + blossom() * .31, Math.cos(a))
+          mesh.leaf(tip, direction, radius * (1.31 + blossom() * .29), radius * .51, tint, -1.57)
+        }
+        mesh.poly(tip.clone().add(v(0, radius * .07, 0)), v(radius * .44, radius * .26, radius * .44), new T.Color('#e7a634'), blossom, stone)
+      }
+    }
+  }
+}
+
+function attachOrgan(mesh: MeshData, organ: Organ, at: T.Vector3, normal: T.Vector3, rng: () => number, detail: number) {
+  const color = new T.Color(organ.color)
+  const size = organ.size * (.77 + rng() * .39)
+  const count = Math.max(1, Math.round(organ.quantity * Math.max(.30, Math.sqrt(detail))))
+  for (let j = 0; j < count; j++) {
+    const a = j * golden + rng() * .17
+    const direction = normal.clone().add(v(Math.sin(a) * .78, .12 + rng() * .24, Math.cos(a) * .78)).normalize()
+    const tint = color.clone().multiplyScalar(.81 + rng() * .34)
+    if (organ.kind === 'Leaf' || organ.kind === 'Flower') {
+      if (organ.kind === 'Flower') direction.set(Math.cos(a), .35 + organ.curl * .45, Math.sin(a))
+      mesh.leaf(at, direction, size, size * organ.width, tint, organ.kind === 'Flower' ? -1.57 : rng() * tau, organ.shape, organ.curl, mesh.ultra || detail > .65)
+    } else {
+      const radius = size * (.23 + rng() * .22)
+      const center = at.clone().addScaledVector(direction, size * .72 * j / count)
+      mesh.poly(center, v(radius * organ.width, radius * (organ.kind === 'Cap' ? .38 : 1), radius), tint, rng, mesh.realistic ? stone : lobe)
+    }
+  }
+  if (organ.kind === 'Flower') mesh.poly(at.clone().add(v(0, size * .09, 0)), v(size * .19, size * .17, size * .19), new T.Color('#dabb5f'), rng)
+}
+
+export function generateOrgan(organ: Organ, seed: number, style: RenderStyle) {
+  const data = new MeshData(style)
+  attachOrgan(data, organ, v(0, 0, 0), v(0, organ.kind === 'Leaf' ? 1 : .22, .12), random(seed), 1)
+  return data.geometry()
+}
+
+function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
+  const g = growthOf(p)
+  const rng = random(p.seed)
+  const h = p.height, w = p.spread
+  const wood = new T.Color(p.bark), leaf = new T.Color(p.leaf), bloom = new T.Color(g.bloom), fruit = new T.Color(g.fruitColor)
+  const { architecture } = g
+  const tall = architecture === 'Tree' || architecture === 'Conifer' || architecture === 'Palm'
+  const phase = rng() * tau
+  const base = (t: number) => v(h * t * (g.lean * .44 * Math.cos(phase) + Math.sin(t * 5 + phase) * g.curl * .10),
+    h * t, h * t * (g.lean * .44 * Math.sin(phase) + Math.cos(t * 4 + phase) * g.curl * .10))
+  const flower = (at: T.Vector3, seed: number) => {
+    const r = random(seed)
+    const size = g.bloomSize * (.75 + r() * .45)
+    const count = Math.round(g.petals)
+    for (let j = 0; j < count; j++) {
+      const a = j * tau / count + phase
+      const direction = v(Math.cos(a), .12 + r() * .65, Math.sin(a))
+      mesh.leaf(at, direction, size, size * .82, bloom.clone().multiplyScalar(.83 + r() * .24), -Math.PI / 2)
+    }
+    mesh.poly(at.clone().add(v(0, size * .14, 0)), v(size * .27, size * .21, size * .27), new T.Color('#d5a45c'), r)
+  }
+  const organs = (at: T.Vector3, r: () => number, location: Organ['location'], forceBloom = false) => {
+    if (p.organs?.length) {
+      for (const organ of p.organs) {
+        if (organ.location === location) attachOrgan(mesh, organ, at, v(at.x, .78, at.z).normalize(), r, detail)
+      }
+    }
+    if ((forceBloom && g.flowers > 0) || r() * 100 < g.flowers) flower(at, Math.floor(r() * 4294967296))
+    if (r() * 100 < g.fruit) {
+      const s = g.fruitSize * (.73 + r() * .48)
+      mesh.poly(at.clone().add(v(0, -s * .28, 0)), v(s * .80, s, s * .82), fruit, r)
+    }
+  }
+  const cluster = (center: T.Vector3, radius: number, seed: number) => {
+    if (!leafy) return
+    const r = random(seed)
+    const n = Math.max(2, Math.round((12 + p.density * (mesh.ultra ? .68 : mesh.realistic ? 1.05 : .57)) * detail))
+    for (let j = 0; j < n; j++) {
+      const a = r() * tau
+      const y = r() * 2 - 1
+      const d = Math.sqrt(1 - y * y) * Math.cbrt(r()) * radius
+      const at = center.clone().add(v(Math.cos(a) * d, y * radius * .66, Math.sin(a) * d))
+      const shade = leaf.clone().offsetHSL((r() - .5) * .10, (r() - .5) * .14, (r() - .5) * .18)
+      const length = g.leafSize * (.52 + r() * 1.05) / Math.max(.5, Math.cbrt(detail))
+      if (mesh.realistic || architecture === 'Conifer') {
+        mesh.leaf(at, v(Math.cos(a), y * .75 + .16, Math.sin(a)), length, length * g.leafWidth, shade, r() * tau, architecture === 'Conifer' ? 'Needle' : 'Oval', .43, mesh.ultra && detail > .32)
+      } else {
+        mesh.poly(at, v(length * g.leafWidth, length * .38, length * .68), shade, r)
+      }
+    }
+    organs(center, r, 'Tips')
+  }
+  if (tall) {
+    mesh.tube(Array.from({ length: 15 }, (_, j) => base(j / 15)), p.trunk * .56, p.trunk * (architecture === 'Palm' ? .29 : .035), wood, rng, 10)
+  }
+  for (let i = 0; i < g.roots; i++) {
+    const a = i * golden + phase
+    const length = Math.min(w * .27, p.trunk * (1 + rng() * 2.3))
+    const x = Math.cos(a) * length, z = Math.sin(a) * length
+    mesh.tube([base(.025), v(x * .55, .017, z * .55), v(x, .004, z)], p.trunk * .22, .002, wood, rng, 4)
+  }
+  if (leafy) {
+    const count = Math.max(1, Math.round(Math.min(p.branches, 8) * detail))
+    for (let i = 0; i < count; i++) {
+      const a = i * golden + phase
+      organs(v(Math.cos(a) * p.trunk * 2, .02, Math.sin(a) * p.trunk * 2), random(p.seed ^ i), 'Base')
+    }
+  }
+  for (let i = 0; i < p.branches; i++) {
+    const a = i * golden + phase + (rng() - .5) * .28
+    const radial = v(Math.cos(a), 0, Math.sin(a))
+    const side = v(-radial.z, 0, radial.x)
+    const f = i / Math.max(1, p.branches - 1)
+    const r = random(Math.floor(rng() * 4294967296))
+    const reach = w * (.23 + r() * .25)
+    const rise = h * (.48 + r() * .48)
+    if (architecture === 'Fungus') {
+      const at = radial.clone().multiplyScalar(reach * (i ? .83 : .07))
+      const tip = at.clone().add(v(r() * g.lean * h, rise, 0))
+      const cap = Math.min(w * .31, g.leafSize * (1.15 + r() * .65))
+      mesh.tube([at, at.clone().lerp(tip, .48).addScaledVector(side, h * g.curl * .07), tip], p.trunk * .45, p.trunk * .28, wood, r, 8)
+      if (leafy) {
+        const rim = Array.from({ length: 24 }, (_, j) => {
+          const theta = j * tau / 24
+          const diameter = cap * (.94 + r() * .13)
+          return tip.clone().add(v(Math.cos(theta) * diameter, -cap * .11, Math.sin(theta) * diameter))
+        })
+        const peak = tip.clone().add(v(0, cap * (.23 + g.taper * .62), 0))
+        const inner = rim.map(point => point.clone().lerp(peak, .52).add(v(0, cap * .15, 0)))
+        for (let j = 0; j < rim.length; j++) {
+          const k = (j + 1) % rim.length
+          const tint = leaf.clone().multiplyScalar(.78 + r() * .38)
+          mesh.triangle(rim[j], inner[j], rim[k], tint)
+          mesh.triangle(inner[j], inner[k], rim[k], tint)
+          mesh.triangle(peak, inner[k], inner[j], tint)
+          mesh.triangle(tip, rim[j], rim[k], wood.clone().multiplyScalar(j % 2 ? .76 : 1.06))
+          if (r() * 100 < g.flowers) mesh.poly(inner[j].clone().lerp(rim[j], r()), v(cap * .07, cap * .03, cap * .08), bloom, r)
+        }
+        organs(peak, r, 'Tips')
+      }
+      continue
+    }
+    if (tall && architecture !== 'Palm') {
+      const start = base(.23 + f * .66)
+      const length = reach * (1 - f * g.taper * .9)
+      const at = (t: number) => start.clone().addScaledVector(radial, length * t).addScaledVector(side, Math.sin(t * 4) * length * g.curl * .36)
+        .add(v(0, (architecture === 'Conifer' ? .075 : .30) * h * t * (1 - f * .60), 0))
+      mesh.tube(Array.from({ length: 6 }, (_, j) => at(j / 5)), p.trunk * (.24 - f * .15), .003, wood, r, 6)
+      for (let j = 0; j < g.tiers; j++) {
+        const t = .33 + j / Math.max(1, g.tiers - 1) * .67
+        const from = at(t)
+        const tip = from.clone().addScaledVector(side, (j % 2 ? 1 : -1) * length * (.16 + r() * .35))
+          .addScaledVector(radial, length * .13).add(v(0, h * r() * .085, 0))
+        mesh.tube([from, from.clone().lerp(tip, .54), tip], p.trunk * .065 * (1 - t * .49), .002, wood, r, 4)
+        if (leafy) organs(from.clone().lerp(tip, .46), random(p.seed ^ (i << 12) ^ j), 'Sides')
+        cluster(tip, Math.min(w * .18, (architecture === 'Conifer' ? length * .28 : reach * .43) * (.72 + r() * .60)),
+          Math.floor(r() * 4294967296))
+      }
+      continue
+    }
+    const palm = architecture === 'Palm'
+    const vine = architecture === 'Vine'
+    const fern = architecture === 'Fern'
+    const grass = architecture === 'Grass'
+    const succulent = architecture === 'Succulent'
+    const root = palm ? base(.93) : radial.clone().multiplyScalar(reach * .12)
+    const at = (t: number) => {
+      if (vine) {
+        const twist = a + t * tau * (.40 + g.curl * 1.45)
+        const radius = w * (.10 + t * .34)
+        return v(Math.cos(twist) * radius, rise * t, Math.sin(twist) * radius)
+      }
+      const y = palm ? h * .19 * Math.sin(t * 3.7) : (fern || grass || succulent ? rise * Math.sin(t * (1.40 + .92 * g.curl)) : rise * t)
+      return root.clone().addScaledVector(radial, reach * t ** (1.26 + g.taper)).addScaledVector(side, Math.sin(t * 4.8) * reach * g.curl * .18).add(v(0, y, 0))
+    }
+    const points = Array.from({ length: 13 }, (_, j) => at(j / 12))
+    mesh.tube(points, p.trunk * (palm ? .15 : .32), .002, wood, r, palm ? 5 : 6)
+    if (!leafy) continue
+    const leaves = Math.max(1, Math.round(g.tiers * (1 + p.density * .023) * Math.max(.43, detail)))
+    for (let j = 0; j < leaves; j++) {
+      const t = .20 + j / Math.max(1, leaves - 1) * .79
+      const where = at(t)
+      const size = g.leafSize * Math.max(.14, (1 - t * g.taper)) * (.56 + r() * .7)
+      const tint = leaf.clone().offsetHSL((r() - .5) * .10, 0, (r() - .5) * .16)
+      for (const sign of fern || palm ? [-1, 1] : [j % 2 ? -1 : 1]) {
+        const direction = side.clone().multiplyScalar(sign * (grass ? .42 : 1)).addScaledVector(radial, .30).add(v(0, grass ? 1.15 : .22, 0))
+        if (succulent) {
+          const center = where.clone().addScaledVector(direction, size * .48)
+          mesh.poly(center, v(size * g.leafWidth * .44, size * .33, size * .70), tint, r, mesh.realistic ? stone : lobe)
+        } else {
+          mesh.leaf(where, direction, size, size * g.leafWidth, tint, sign * 1.35)
+        }
+      }
+      if (j % 3 === 0) organs(where, r, 'Sides')
+    }
+    organs(at(1), r, 'Tips', architecture === 'Herb')
+  }
+}
+
+export function generatePlant(plant: Plant, detail = 1, leafy = true, style: RenderStyle = 'poly') {
+  const data = new MeshData(style)
+  const rng = random(plant.seed)
+  if (plant.growth || plant.organs?.length) composite(plant, data, detail, leafy)
+  else if (species[plant.form].type === 'Tree') tree(plant, data, rng, detail, leafy)
+  else understory(plant, data, rng, leafy)
+  return data.geometry()
+}
+
+export function terrainHeight(x: number, z: number, radius: number) {
+  const rim = Math.min(1, Math.max(0, (radius - Math.hypot(x, z)) / (radius * .23)))
+  return ((Math.sin(x * 1.55 + z * .69) + Math.cos(z * 1.32 - x * .89)) * radius * .014
+    + Math.sin(x * 3.6 + z * 2.7) * radius * .008) * rim
+}
+
+export function generateTerrain(radius: number, seed: number, forest: boolean, style: RenderStyle) {
+  const rng = random(seed)
+  const data = new MeshData(style)
+  const steps = 84
+  const rings = 16
+  const rim = Array.from({ length: steps }, (_, i) => {
+    const a = i / steps * tau
+    return 1 + Math.sin(a * 5 + .3) * .018 + Math.sin(a * 9) * .014 + (rng() - .5) * .021
+  })
+  const point = (ring: number, i: number) => {
+    const a = (i + (ring % 2) * .49) / steps * tau
+    const r = radius * ring / rings * rim[i % steps]
+    const x = Math.cos(a) * r, z = Math.sin(a) * r
+    return v(x, terrainHeight(x, z, radius), z)
+  }
+  const moss = new T.Color('#515e34')
+  const soil = new T.Color('#4a3d29')
+  const normal = (p: T.Vector3) => {
+    const d = .025
+    return v(terrainHeight(p.x - d, p.z, radius) - terrainHeight(p.x + d, p.z, radius), 2 * d,
+      terrainHeight(p.x, p.z - d, radius) - terrainHeight(p.x, p.z + d, radius)).normalize()
+  }
+  for (let j = 0; j < steps; j++) {
+    const edge = [point(rings, j), point(rings, j + 1)]
+    let upper = edge
+    for (let k = 1; k <= 4; k++) {
+      const lower = edge.map((p, i) => p.clone().multiplyScalar(1 - k * .014 - (k === 4 ? .033 : 0))
+        .setY(-radius * (.035 * k + .012 * Math.sin(j + i))))
+      const tint = soil.clone().multiplyScalar(.58 + rng() * .66).offsetHSL((rng() - .5) * .035, 0, 0)
+      data.triangle(upper[0], upper[1], lower[0], tint)
+      data.triangle(upper[1], lower[1], lower[0], tint)
+      upper = lower
+    }
+    data.triangle(upper[0], upper[1], v(0, -radius * .15, 0), soil)
+    for (let k = 0; k < rings; k++) {
+      const a = point(k, j), b = point(k + 1, j), c = point(k + 1, j + 1), d = point(k, j + 1)
+      const patch = Math.sin(b.x * 1.4 + b.z * 1.4) * Math.cos(b.z - b.x)
+      const tint = moss.clone().offsetHSL(patch * .031, 0, 0).multiplyScalar((data.realistic ? .90 + rng() * .12 : .75 + rng() * .36) + patch * .24)
+      data.triangle(a, c, b, tint, data.realistic ? [normal(a), normal(c), normal(b)] : undefined)
+      if (k) {
+        const shade = tint.clone().multiplyScalar(data.realistic ? .94 + rng() * .12 : .85 + rng() * .30)
+        data.triangle(a, d, c, shade, data.realistic ? [normal(a), normal(d), normal(c)] : undefined)
+      }
+    }
+  }
+  const sample = (ratio: number) => {
+    const a = rng() * tau
+    const r = Math.sqrt(rng()) * radius * ratio
+    const x = Math.cos(a) * r, z = Math.sin(a) * r
+    return v(x, terrainHeight(x, z, radius), z)
+  }
+  for (let i = 0; i < (forest ? 3300 : 1700); i++) {
+    const root = sample(.979)
+    const tall = radius * (.009 + rng() ** 2 * .037) * (forest ? .77 : 1)
+    const tint = new T.Color().setHSL(.13 + rng() * .15, .26 + rng() * .26, .21 + rng() * .24)
+    for (let j = 0; j < 3; j++) {
+      const a = rng() * tau
+      data.leaf(root, v(Math.cos(a) * .67, 1, Math.sin(a) * .67), tall * (.61 + rng() * .65), tall * (.15 + rng() * .20), tint, a)
+    }
+  }
+  for (let i = 0; i < (forest ? 145 : 77); i++) {
+    const at = sample(.96)
+    const size = radius * (.004 + rng() ** 3 * .054)
+    const tint = new T.Color(i % 5 ? '#727467' : '#99907c').multiplyScalar(.57 + rng() * .71)
+    data.poly(at, v(size * 1.35, size * (.45 + rng() * .33), size * .93), tint, rng, stone)
+  }
+  return data.geometry()
+}
