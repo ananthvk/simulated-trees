@@ -23,6 +23,8 @@ type WoodlandOptions = {
 }
 type Tile = { root: T.Group; own: T.BufferGeometry[]; x: number; z: number; near: boolean }
 type TileCoordinate = { x: number; z: number; distance: number }
+type Habitat = { canopy: number; moisture: number; elevation: number }
+type Site = { x: number; z: number; priority: number; seed: number; habitat: Habitat }
 
 const defaults: WoodlandOptions = {
   seed: 0, plants: [], style: 'realistic', foliage: true, populate: false, ground: '#647849', density: 1,
@@ -56,6 +58,17 @@ function noise(x: number, z: number, seed: number) {
     mix(hash(ix, iz, seed), hash(ix + 1, iz, seed), a),
     mix(hash(ix, iz + 1, seed), hash(ix + 1, iz + 1, seed), a), b,
   ) / 4294967295
+}
+
+function smooth(low: number, high: number, value: number) {
+  const t = clamp((value - low) / (high - low), 0, 1)
+  return t * t * (3 - 2 * t)
+}
+
+function field(x: number, z: number, scale: number, seed: number) {
+  return noise(x * scale, z * scale, seed) * .61
+    + noise(z * scale * 2.13, -x * scale * 2.13, seed ^ 0x3443) * .27
+    + noise(x * scale * 4.37, z * scale * 4.37, seed ^ 0x5631) * .12
 }
 
 function pathDistance(x: number, z: number) {
@@ -168,6 +181,20 @@ export class Woodland {
     return (rolling + local + ridges) * nearTrail * (wooded ? 1 : .21)
   }
 
+  private habitatAt(x: number, z: number): Habitat {
+    const { seed } = this.options
+    const elevation = this.heightAt(x, z)
+    const bendX = x + 28 * (noise(x * .011, z * .011, seed ^ 0xf40c) - .5)
+    const bendZ = z + 28 * (noise(x * .011, z * .011, seed ^ 0xe6a3) - .5)
+    const stands = field(bendX, bendZ, .017, seed ^ 0xd61)
+    const disturbance = field(bendX, bendZ, .044, seed ^ 0x148d)
+    return {
+      canopy: smooth(.30, .65, stands) * (1 - .81 * smooth(.55, .77, disturbance)),
+      moisture: clamp(field(x, z, .027, seed ^ 0x26d7) * .73 + .25 - elevation * .051, 0, 1),
+      elevation,
+    }
+  }
+
   clear() {
     this.tiles.forEach(tile => this.removeTile(tile))
     this.tiles.clear()
@@ -272,6 +299,8 @@ export class Woodland {
         .lerp(shadowMoss, (1 - terrainTone) ** 2 * .51)
         .multiplyScalar(.77 + noise(x * .38, z * .38, seed ^ 798) * .39)
       if (wooded) {
+        const habitat = this.habitatAt(x, z)
+        color.lerp(shadowMoss, habitat.canopy * habitat.moisture * .29)
         const edge = pathDistance(x, z) + (noise(x * .18, z * .29, seed ^ 9702) - .5) * 2
         color.lerp(dryTrail, (1 - clamp((edge - .37) / 2.25, 0, 1)) ** 1.7 * .81)
       }
@@ -311,22 +340,40 @@ export class Woodland {
     const fungi = clamp(this.options.fungi ?? 8, 0, 100 - canopy)
     const understory = 100 - canopy - fungi
     const pools = [
-      { indices: this.treeIndices, weight: canopy, tree: true },
-      { indices: this.smallIndices, weight: understory, tree: false },
-      { indices: this.fungiIndices, weight: fungi, tree: false },
+      { indices: this.treeIndices, weight: canopy, layer: 'tree' },
+      { indices: this.smallIndices, weight: understory, layer: 'understory' },
+      { indices: this.fungiIndices, weight: fungi, layer: 'fungi' },
     ].filter(pool => pool.weight > 0 && pool.indices.length > 0)
     if (!pools.length) return
-    const weight = pools.reduce((sum, pool) => sum + pool.weight, 0)
     const matrices = new Map<number, T.Matrix4[]>()
-    const place = (x: number, z: number, r: () => number) => {
-      let draw = r() * weight
-      const chosen = pools.find(pool => (draw -= pool.weight) < 0) ?? pools[pools.length - 1]
-      const plantIndex = chosen.indices[Math.floor(r() * chosen.indices.length)]
+    const place = ({ x, z, seed: siteSeed, habitat }: Site) => {
+      const r = random(siteSeed ^ 0xcc54)
+      const localPools = pools.map(pool => ({
+        ...pool,
+        support: pool.weight * (pool.layer === 'tree' ? .58 + .72 * habitat.canopy
+          : pool.layer === 'fungi' ? .47 + .49 * habitat.moisture + .43 * habitat.canopy
+          : .71 + .47 * (1 - habitat.canopy)),
+      }))
+      let draw = r() * localPools.reduce((sum, pool) => sum + pool.support, 0)
+      const chosen = localPools.find(pool => (draw -= pool.support) < 0) ?? localPools[localPools.length - 1]
+      const isTree = chosen.layer === 'tree'
+      // A patch's favored species can recur locally. Seeded preferences avoid
+      // making botanical claims about the user's hand-built specimens.
+      const species = chosen.indices.map(index => {
+        const identity = plants[index].seed
+        const affinity = .12 + .76 * (hash(identity, 13, seed) / 4294967295)
+        const altitude = -3.9 + 7.8 * (hash(identity, 29, seed) / 4294967295)
+        const fitness = Math.exp(-4.2 * (habitat.moisture - affinity) ** 2 - .043 * (habitat.elevation - altitude) ** 2)
+        const colony = field(x, z, .031, seed ^ identity) ** 2.3
+        return { index, weight: .08 + fitness * (.28 + 2.5 * colony) }
+      })
+      draw = r() * species.reduce((sum, entry) => sum + entry.weight, 0)
+      const plantIndex = (species.find(entry => (draw -= entry.weight) < 0) ?? species[species.length - 1]).index
       const plant = plants[plantIndex]
-      const threshold = chosen.tree ? 5.1 + plant.spread * .1 : 1.9
+      const threshold = isTree ? 5.1 + plant.spread * .1 : 1.9
       if (pathDistance(x, z) < threshold) return
-      const size = chosen.tree ? .75 + r() * .52 : .68 + r() * .63
-      position.set(x, this.heightAt(x, z) - .02, z)
+      const size = isTree ? .72 + .55 * r() : .66 + .65 * r()
+      position.set(x, habitat.elevation - .02, z)
       rotation.setFromAxisAngle(yaw, r() * TAU)
       scale.setScalar(size)
       const placement = new T.Matrix4().compose(position, rotation, scale)
@@ -334,21 +381,46 @@ export class Woodland {
       list.push(placement)
       matrices.set(plantIndex, list)
     }
-    // A global lattice keeps spacing consistent across tile edges. Density
-    // controls occupancy, while a minimum cell size bounds stream-in work.
+    // Priority thinning over globally jittered proposals provides hard-core
+    // spacing without relying on generation order or neighboring tiles.
     const spacing = Math.max(0, this.options.spacing ?? 4.2)
-    const step = Math.max(4.4, spacing / .72)
+    const step = Math.max(3.5, spacing * .80)
+    const reach = Math.ceil(spacing / step)
+    const minDistanceSquared = spacing * spacing
     const x0 = tx * tileSize, z0 = tz * tileSize
     const x1 = x0 + tileSize, z1 = z0 + tileSize
+    const proposals = new Map<string, Site | null>()
+    const proposalAt = (x: number, z: number) => {
+      const key = keyOf(x, z)
+      const cached = proposals.get(key)
+      if (cached !== undefined) return cached
+      const siteSeed = hash(x, z, seed ^ 0x51c309e)
+      const r = random(siteSeed)
+      const wx = (x + r()) * step, wz = (z + r()) * step
+      const habitat = this.habitatAt(wx, wz)
+      const recruitment = (.17 + habitat.canopy * .77) * (.69 + habitat.moisture * .45)
+      const passes = pathDistance(wx, wz) > 1.9 && r() < Math.min(.97, recruitment * density * 1.35)
+      const site = passes ? { x: wx, z: wz, seed: siteSeed, habitat, priority: r() } : null
+      proposals.set(key, site)
+      return site
+    }
     for (let z = Math.floor(z0 / step); z * step < z1; z++) {
       for (let x = Math.floor(x0 / step); x * step < x1; x++) {
-        const r = random(hash(x, z, seed ^ 0x51c309e))
-        const wx = (x + .36 + r() * .28) * step
-        const wz = (z + .36 + r() * .28) * step
-        if (wx < x0 || wx >= x1 || wz < z0 || wz >= z1) continue
-        const grove = noise(wx * .026, wz * .026, seed ^ 3401)
-        if (r() >= Math.min(.96, (.42 + .56 * grove) * density)) continue
-        place(wx, wz, r)
+        const site = proposalAt(x, z)
+        if (!site || site.x < x0 || site.x >= x1 || site.z < z0 || site.z >= z1) continue
+        let kept = true
+        for (let dz = -reach; kept && dz <= reach; dz++) {
+          for (let dx = -reach; dx <= reach; dx++) {
+            if (!dx && !dz) continue
+            const other = proposalAt(x + dx, z + dz)
+            if (!other || other.priority < site.priority) continue
+            if (other.priority === site.priority && (dx < 0 || (!dx && dz < 0))) continue
+            if ((other.x - site.x) ** 2 + (other.z - site.z) ** 2 >= minDistanceSquared) continue
+            kept = false
+            break
+          }
+        }
+        if (kept) place(site)
       }
     }
     for (const [index, list] of matrices) {
@@ -372,7 +444,9 @@ export class Woodland {
     for (let i = 0; i < count; i++) {
       const x = x0 + r() * tileSize, z = z0 + r() * tileSize
       const patch = noise(x * .29, z * .30, seed ^ 7831)
-      if (r() > .49 + patch * .5) continue
+      const habitat = wooded ? this.habitatAt(x, z) : null
+      const shade = habitat ? 1 - habitat.canopy * .42 : 1
+      if (r() > (.49 + patch * .5) * shade) continue
       if (wooded && pathDistance(x, z) < 1.5 + r() * 1.75) continue
       const size = .23 + r() ** 1.65 * (.47 + patch * .38)
       const color = this.ground.clone()
