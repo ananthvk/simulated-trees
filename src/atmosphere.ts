@@ -138,6 +138,7 @@ interface Creature {
   left: T.Mesh
   right: T.Mesh
   age: number
+  slot: number
   butterfly: boolean
 }
 
@@ -172,8 +173,14 @@ function makeCreature(index: number, butterfly: boolean): Creature {
   )
   body.rotation.x = Math.PI * .5
   const root = new T.Group()
+  root.name = butterfly ? 'Butterfly' : 'Bird'
   root.add(left, right, body)
-  return { root, left, right, age: index * 1.618, butterfly }
+  return { root, left, right, age: index * 1.618, slot: index, butterfly }
+}
+
+function wildlifeCell(slot: number, origin: number, size: number) {
+  const first = origin - Math.floor(size / 2)
+  return first + ((slot - first) % size + size) % size
 }
 
 export class Atmosphere {
@@ -183,9 +190,6 @@ export class Atmosphere {
   private skyMesh: T.Mesh<T.SphereGeometry, T.ShaderMaterial>
   private fauna = new T.Group()
   private creatures: Creature[]
-  private focus = new T.Vector3()
-  private range = 1
-  private groundFocus = new T.Vector3()
   private resolution = new T.Vector2()
   private fogCamera = new T.Camera()
   private fogScene = new T.Scene()
@@ -207,7 +211,7 @@ export class Atmosphere {
     this.skyMesh.frustumCulled = false
     this.skyMesh.name = 'Atmosphere'
     this.fauna.name = 'Wildlife'
-    this.creatures = Array.from({ length: 16 }, (_, index) => makeCreature(index, index > 6))
+    this.creatures = Array.from({ length: 50 }, (_, index) => makeCreature(index % 25, index >= 25))
     this.fauna.add(...this.creatures.map(x => x.root))
     scene.add(this.skyMesh, this.fauna)
     this.fogScene.add(new T.Mesh(new T.PlaneGeometry(2, 2), this.fogMaterial))
@@ -281,30 +285,28 @@ export class Atmosphere {
     this.seconds.value += Math.max(0, dt)
     if (!this.fauna.visible) return
     const time = this.seconds.value
-    this.focus.copy(camera.position)
-    camera.getWorldDirection(this.groundFocus)
-    this.groundFocus.y = 0
-    if (this.groundFocus.lengthSq() > .001) this.groundFocus.normalize()
-    this.range = heightAt ? 1 : Math.max(.18, Math.min(1, camera.position.length() / 23))
-    if (heightAt) this.focus.addScaledVector(this.groundFocus, 15)
-    else this.focus.set(0, 0, 0)
-    this.groundFocus.copy(this.fauna.position).lerp(this.focus, 1 - Math.exp(-dt * .96))
-    this.groundFocus.y = 0
-    this.fauna.position.copy(this.groundFocus)
     for (const creature of this.creatures) {
-      const { root, left, right, age, butterfly } = creature
-      const spread = butterfly ? 2.7 + age * .41 : 7.8 + age * 1.14
-      const turn = time * (butterfly ? .58 : .34) + age
-      const spreadScale = heightAt ? 1 : this.range
-      const x = (Math.cos(turn) * spread + Math.sin(turn * 1.92 + age) * 1.28) * spreadScale
-      const z = (Math.sin(turn * (butterfly ? .91 : 1.0)) * spread * .75 + Math.sin(age * 7.7) * 3.6) * spreadScale
-      const elevation = heightAt?.(x + this.fauna.position.x, z + this.fauna.position.z) ?? 0
-      const rise = butterfly ? 1.1 + Math.sin(time * 2.05 + age) * .46 + Math.sin(turn * 3.2) * .62
-        : 7.4 + age * .49 + Math.sin(turn * 2.1) * 1.44
-      root.position.set(x, elevation + Math.max(.32, rise) * spreadScale, z)
-      root.rotation.y = -turn
+      const { root, left, right, age, butterfly, slot } = creature
+      root.visible = Boolean(heightAt) || slot < (butterfly ? 9 : 7)
+      if (!root.visible) continue
+      let x = 0, z = 0
+      if (heightAt) {
+        const spacing = butterfly ? 41 : 99
+        x = (wildlifeCell(slot % 5, Math.floor(camera.position.x / spacing), 5) + .5) * spacing
+        z = (wildlifeCell(Math.floor(slot / 5), Math.floor(camera.position.z / spacing), 5) + .5) * spacing
+      }
+      const range = heightAt ? 1 : Math.max(.18, Math.min(1, camera.position.length() / 23))
+      const spread = heightAt ? (butterfly ? 8 + slot % 7 : 24 + slot % 8 * 3) : (butterfly ? 4 : 8) + age * .6
+      const turn = time * (butterfly ? .58 : .29) + age
+      x += (Math.cos(turn) * spread + Math.sin(turn * 1.92 + age) * 1.28) * range
+      z += (Math.sin(turn) * spread * .78 + Math.sin(age * 7.7) * 7.6) * range
+      const elevation = heightAt?.(x, z) ?? 0
+      const rise = butterfly ? 1.15 + Math.sin(time * 2.05 + age) * .46 + Math.sin(turn * 3.2) * .62
+        : (heightAt ? 12 + slot % 9 * 2.8 : 7.4 + age * .49) + Math.sin(turn * 2.1) * 2.4
+      root.position.set(x, elevation + Math.max(.32, rise) * range, z)
+      root.rotation.y = Math.atan2(Math.sin(turn), -Math.cos(turn) * .78)
       root.rotation.z = Math.sin(turn * 2.4 + age) * (butterfly ? .38 : .22)
-      root.scale.setScalar(Math.max(.38, spreadScale))
+      root.scale.setScalar(Math.max(.38, range) * (heightAt && !butterfly ? 1.08 + slot % 4 * .10 : 1))
       const stroke = Math.sin(time * (butterfly ? 24 : 8.8) + age * 1.8)
       const flap = stroke * (butterfly ? 1.25 : .48) * (butterfly ? 1 : .56 + .44 * Math.sin(turn * 3) ** 2)
       left.rotation.z = flap

@@ -64,6 +64,9 @@ export class Stage {
   private style: RenderStyle = 'poly'
   private dirty = true
   private mode: Mode = 'studio'
+  private movement = new Set<string>()
+  private forward = new T.Vector3()
+  private shift = new T.Vector3()
   private environment = { ...studioEnvironment }
   private lastTime = 0
   private animated = !matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -119,6 +122,7 @@ export class Stage {
       const dt = Math.min(.05, Math.max(0, (time - this.lastTime) / 1000))
       this.lastTime = time
       if (document.hidden) return
+      this.moveCamera(dt)
       this.controls.update()
       if (this.forest && this.dirty) this.positionSun()
       if (this.world.visible) {
@@ -186,10 +190,36 @@ export class Stage {
     this.controls.autoRotate = enabled
   }
 
+  setMovement(code: string, pressed: boolean) {
+    if (pressed && this.mode === 'forest') this.movement.add(code)
+    else this.movement.delete(code)
+  }
+
+  clearMovement() {
+    this.movement.clear()
+  }
+
+  private moveCamera(dt: number) {
+    if (!this.movement.size) return
+    const keyed = (positive: string, negative: string) => Number(this.movement.has(positive)) - Number(this.movement.has(negative))
+    const ahead = keyed('KeyW', 'KeyS')
+    const lateral = keyed('KeyD', 'KeyA')
+    const lift = keyed('BracketRight', 'BracketLeft')
+    this.camera.getWorldDirection(this.forward)
+    this.forward.y = 0
+    this.forward.normalize()
+    this.shift.set(this.forward.x * ahead - this.forward.z * lateral, lift, this.forward.z * ahead + this.forward.x * lateral)
+      .normalize().multiplyScalar(dt * 24)
+    this.shift.y = Math.max(this.shift.y, this.groundHeight(this.camera.position.x + this.shift.x, this.camera.position.z + this.shift.z) + 1.6 - this.camera.position.y)
+    this.camera.position.add(this.shift)
+    this.controls.target.add(this.shift)
+    this.dirty = true
+  }
+
   frame() {
     if (this.forest) {
-      this.controls.target.set(-4, 8, 9)
-      this.camera.position.set(29, 72, 49)
+      this.controls.target.set(-20, 7, -16)
+      this.camera.position.set(29, 63, 49)
       this.controls.minDistance = 2
       this.controls.maxDistance = 240
       this.controls.update()
@@ -255,11 +285,13 @@ export class Stage {
   }
 
   setView(mode: Mode, environment: Environment, animated: boolean) {
+    if (this.mode !== mode) this.clearMovement()
     this.mode = mode
     this.environment = { ...environment }
     this.animated = animated
     this.forest = mode !== 'studio'
     this.camera.fov = mode === 'forest' ? 54 : 35
+    this.camera.far = mode === 'forest' ? 680 : 450
     this.camera.updateProjectionMatrix()
     this.world.visible = mode === 'forest' || environment.ground === 'Field'
     this.distantGround.visible = this.world.visible
@@ -374,7 +406,7 @@ export class Stage {
         seed: settings.seed, plants, style: this.style, foliage: leafy,
         populate: this.mode === 'forest' && settings.placement !== 'manual', wooded: this.mode === 'forest',
         ground: this.environment.groundTint, density: (settings.source === 'wild' ? settings.population : settings.count) / 50, spacing: settings.spacing,
-        canopy: settings.canopy, fungi: settings.fungi, grass: this.environment.grass, variation: settings.variation,
+        canopy: settings.canopy, fungi: settings.fungi, grass: this.environment.grass, variation: settings.variation, coverage: settings.coverage,
       })
     }
     clear(this.specimen)

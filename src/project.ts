@@ -20,6 +20,7 @@ export interface ForestSettings {
   population: number
   variation: number
   spacing: number
+  coverage: number
   canopy: number
   fungi: number
   placement: 'random' | 'manual'
@@ -54,10 +55,10 @@ export const studioEnvironment: Environment = {
   sky: 'Studio', ground: 'Island', skyTint: '#ffffff', groundTint: '#56613b', fog: 0, wind: 19, grass: 64, wildlife: false,
 }
 export const woodlandEnvironment: Environment = {
-  sky: 'Daylight', ground: 'Field', skyTint: '#ffffff', groundTint: '#627345', fog: 34, wind: 36, grass: 100, wildlife: true,
+  sky: 'Daylight', ground: 'Field', skyTint: '#ffffff', groundTint: '#627345', fog: 14, wind: 36, grass: 100, wildlife: true,
 }
 export const defaultForest: ForestSettings = {
-  seed: 66231, count: 50, population: 50, variation: 35, spacing: 3.8, canopy: 72, fungi: 8, placement: 'random', source: 'presets',
+  seed: 66231, count: 50, population: 50, variation: 35, spacing: 3.8, coverage: 100, canopy: 72, fungi: 8, placement: 'random', source: 'presets',
 }
 export const seed = () => Math.floor(Math.random() * 4294967296)
 export const uid = () => globalThis.crypto?.randomUUID?.() ?? `v-${Date.now()}-${seed()}`

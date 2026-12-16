@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { generatePlant, growthOf, random } from './plants'
 import type { Plant, RenderStyle } from './plants'
 
@@ -17,6 +18,7 @@ type WoodlandOptions = {
   ground: string
   density: number
   spacing?: number
+  coverage?: number
   canopy?: number
   fungi?: number
   grass?: number
@@ -76,6 +78,21 @@ function pathDistance(x: number, z: number) {
   return Math.abs(x - Math.sin(z * .023) * 9 - Math.sin(z * .048 + .2) * 3.5)
 }
 
+function distantTree(conifer: boolean) {
+  const top = conifer
+    ? new T.ConeGeometry(.48, .78, 5).translate(0, .61, 0)
+    : new T.IcosahedronGeometry(.5, 0).scale(1, .75, 1).translate(0, .64, 0)
+  const base = new T.CylinderGeometry(.033, .052, .62, 4).translate(0, .31, 0)
+  const crown = top.index ? top.toNonIndexed() : top
+  const trunk = base.toNonIndexed()
+  const result = mergeGeometries([crown, trunk])
+  top.dispose()
+  if (crown !== top) crown.dispose()
+  base.dispose()
+  trunk.dispose()
+  return result
+}
+
 /** Seeded continuous hills and vegetation, streamed around a moving camera. */
 export class Woodland {
   private options: WoodlandOptions = defaults
@@ -85,6 +102,9 @@ export class Woodland {
   private pending: TileCoordinate[] = []
   private center = ''
   private ground = new T.Color(defaults.ground)
+  private horizon = new T.Group()
+  private horizonTrees = [distantTree(false), distantTree(true)]
+  private horizonMaterial = new T.MeshStandardMaterial({ roughness: 1 })
   private treeIndices: number[] = []
   private smallIndices: number[] = []
   private fungiIndices: number[] = []
@@ -99,6 +119,8 @@ export class Woodland {
   constructor(root: T.Group, plantMaterial: T.MeshStandardMaterial) {
     this.root = root
     this.plantMaterial = plantMaterial
+    this.horizon.name = 'Distant woodland'
+    this.root.add(this.horizon)
     const positions = [
       -.043, 0, 0, .043, 0, 0, -.025, .36, .045,
       .043, 0, 0, .023, .36, .045, -.025, .36, .045,
@@ -203,6 +225,70 @@ export class Woodland {
     this.reusablePlants.clear()
     this.pending = []
     this.center = ''
+    this.clearHorizon()
+  }
+
+  private clearHorizon() {
+    for (const child of this.horizon.children) {
+      if (child instanceof T.InstancedMesh) child.dispose()
+      else if (child instanceof T.Mesh) child.geometry.dispose()
+    }
+    this.horizon.clear()
+  }
+
+  private extendHorizon(tx: number, tz: number, detailed: Set<string>) {
+    this.clearHorizon()
+    if (!this.options.wooded) return
+    const radius = 750
+    const x0 = (tx + .5) * tileSize, z0 = (tz + .5) * tileSize
+    const floor = new T.PlaneGeometry(radius * 2, radius * 2, 100, 100)
+    floor.rotateX(-Math.PI / 2).translate(x0, 0, z0)
+    const points = floor.getAttribute('position')
+    const tones = new Float32Array(points.count * 3)
+    const tint = new T.Color()
+    const { seed, density, populate, plants, foliage, canopy = 72 } = this.options
+    const coverage = clamp((this.options.coverage ?? 0) / 100, 0, 1)
+    for (let i = 0; i < points.count; i++) {
+      const x = points.getX(i), z = points.getZ(i)
+      points.setY(i, this.heightAt(x, z) - 1.4)
+      tint.copy(this.ground).lerp(shadowMoss, field(x, z, .035, seed) * .42).toArray(tones, i * 3)
+    }
+    floor.computeVertexNormals()
+    floor.setAttribute('color', new T.BufferAttribute(tones, 3))
+    this.horizon.add(new T.Mesh(floor, this.floorMaterial))
+    if (!populate || !foliage || !canopy || !this.treeIndices.length) return
+
+    const step = mix(22, 10, coverage)
+    const treeCells: { x: number; z: number; height: number; width: number; turn: number; tint: string }[][] = [[], []]
+    for (let iz = Math.floor((z0 - radius) / step); iz * step < z0 + radius; iz++) {
+      for (let ix = Math.floor((x0 - radius) / step); ix * step < x0 + radius; ix++) {
+        const rng = random(hash(ix, iz, seed ^ 0x8c5221))
+        const x = (ix + rng()) * step, z = (iz + rng()) * step
+        if (Math.hypot(x - x0, z - z0) > radius || detailed.has(keyOf(Math.floor(x / tileSize), Math.floor(z / tileSize)))) continue
+        const habitat = field(x, z, .017, seed)
+        if (rng() > Math.min(.98, (.21 + habitat * .64 + .48 * coverage) * density * canopy / 72)) continue
+        const specimen = plants[this.treeIndices[Math.floor(rng() * this.treeIndices.length)]]
+        const conifer = growthOf(specimen).architecture === 'Conifer'
+        const size = .86 + rng() * .28
+        treeCells[Number(conifer)].push({
+          x, z, height: specimen.height * size, width: specimen.spread * size,
+          turn: rng() * TAU, tint: specimen.leaf,
+        })
+      }
+    }
+    for (const [index, cells] of treeCells.entries()) {
+      if (!cells.length) continue
+      const trees = new T.InstancedMesh(this.horizonTrees[index], this.horizonMaterial, cells.length)
+      trees.name = 'Distant canopy'
+      cells.forEach((tree, i) => {
+        position.set(tree.x, this.heightAt(tree.x, tree.z) - 1.45, tree.z)
+        scale.set(tree.width, tree.height, tree.width)
+        rotation.setFromAxisAngle(yaw, tree.turn)
+        trees.setMatrixAt(i, matrix.compose(position, rotation, scale))
+        trees.setColorAt(i, tint.set(tree.tint).lerp(shadowMoss, .22))
+      })
+      this.horizon.add(trees)
+    }
   }
 
   update(camera: T.PerspectiveCamera) {
@@ -241,6 +327,7 @@ export class Woodland {
         }
         changed = true
       })
+      this.extendHorizon(tx, tz, next)
       const heading = camera.getWorldDirection(new T.Vector3())
       const priority = (tile: TileCoordinate) => tile.distance
         - ((tile.x - tx) * heading.x + (tile.z - tz) * heading.z) * .65
@@ -344,6 +431,7 @@ export class Woodland {
     const canopy = clamp(this.options.canopy ?? 62, 0, 100)
     const fungi = clamp(this.options.fungi ?? 8, 0, 100 - canopy)
     const understory = 100 - canopy - fungi
+    const coverage = clamp((this.options.coverage ?? 0) / 100, 0, 1)
     const pools = [
       { indices: this.treeIndices, weight: canopy, layer: 'tree' },
       { indices: this.smallIndices, weight: understory, layer: 'understory' },
@@ -375,7 +463,7 @@ export class Woodland {
       draw = r() * species.reduce((sum, entry) => sum + entry.weight, 0)
       const plantIndex = (species.find(entry => (draw -= entry.weight) < 0) ?? species[species.length - 1]).index
       const plant = plants[plantIndex]
-      const threshold = isTree ? 5.1 + plant.spread * .1 : 1.9
+      const threshold = isTree ? mix(5.1 + plant.spread * .1, 2.6 + plant.spread * .05, coverage) : 1.9
       if (pathDistance(x, z) < threshold) return
       const size = 1 + (r() - .5) * (this.options.variation ?? 35) / 100 * (isTree ? 1.12 : 1.32)
       position.set(x, habitat.elevation - .02, z)
@@ -403,7 +491,7 @@ export class Woodland {
       const r = random(siteSeed)
       const wx = (x + r()) * step, wz = (z + r()) * step
       const habitat = this.habitatAt(wx, wz)
-      const recruitment = (.17 + habitat.canopy * .77) * (.69 + habitat.moisture * .45)
+      const recruitment = mix((.17 + habitat.canopy * .77) * (.69 + habitat.moisture * .45), .68 + habitat.canopy * .30, coverage)
       const passes = pathDistance(wx, wz) > 1.9 && r() < Math.min(.97, recruitment * density * 1.35)
       const site = passes ? { x: wx, z: wz, seed: siteSeed, habitat, priority: r() } : null
       proposals.set(key, site)

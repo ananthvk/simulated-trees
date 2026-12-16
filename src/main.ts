@@ -122,7 +122,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
 </main>
 <footer class="statusbar">
   <div class="status-scene"><span id="scene-status"></span></div>
-  <div class="status-controls"><span>${icon('mouse-pointer-2')} Drag to orbit</span><span>${icon('mouse')} Scroll to zoom</span><span>${icon('move')} Right-drag to pan</span></div>
+  <div class="status-controls"><span>${icon('mouse-pointer-2')} Drag to orbit</span><span>${icon('mouse')} Scroll to zoom</span><span id="pan-hint">${icon('move')} Right-drag to pan</span><span id="move-hint" hidden>WASD to move · [ ] to change height</span></div>
   <label class="status-seed" for="seed">Seed <input id="seed" type="number" min="0" max="4294967295" aria-label="Scene seed"></label>
 </footer>
 <div id="toast" role="status" hidden></div>
@@ -334,6 +334,7 @@ function renderDistribution() {
     <div class="sliders">
       ${slider('forest.count', forest.source === 'wild' ? 'Generated varieties' : 'Population density', forest.count, 1, 145, 1)}
       ${forest.source === 'wild' ? slider('forest.population', 'Population density', forest.population, 1, 145, 1) : ''}
+      ${slider('forest.coverage', 'Forest coverage', forest.coverage, 0, 100, 1, '%')}
       ${slider('forest.spacing', 'Minimum spacing', forest.spacing, 1.3, 15, .1, ' m', 1)}
       ${slider('forest.variation', 'Scale variation', forest.variation, 0, 100, 1, '%')}
     </div>
@@ -391,6 +392,8 @@ function refreshButtons() {
   byId('top-action').querySelector('span')!.textContent = mode === 'studio' ? 'Save plant' : 'Save forest'
   byId('obj-export').hidden = mode === 'forest'
   byId('place-view').hidden = mode === 'studio'
+  byId('pan-hint').hidden = mode === 'forest'
+  byId('move-hint').hidden = mode === 'studio'
 }
 
 function draw() {
@@ -802,10 +805,21 @@ host.addEventListener('click', event => {
   placements = [...placements, { id: uid(), x: point.x, z: point.z, angle: random(seed())() * 6.283, plant: clone(brush) }]
   renderEditor(true); schedule()
 })
+const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'BracketLeft', 'BracketRight'])
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     const menu = byId<HTMLDetailsElement>('export-menu')
     if (menu.open) { menu.open = false; menu.querySelector('summary')!.focus() }
     if (placing) setPlacing(false)
   }
+  if (mode !== 'forest' || !movementKeys.has(event.code) || event.ctrlKey || event.metaKey || event.altKey) return
+  if ((event.target as Element | null)?.closest('input, textarea, select, dialog, [contenteditable]')) return
+  event.preventDefault()
+  stage?.setMovement(event.code, true)
 })
+document.addEventListener('keyup', event => stage?.setMovement(event.code, false))
+document.addEventListener('focusin', event => {
+  if ((event.target as Element | null)?.closest('input, textarea, select, dialog, [contenteditable]')) stage?.clearMovement()
+})
+window.addEventListener('blur', () => stage?.clearMovement())
+document.addEventListener('visibilitychange', () => { if (document.hidden) stage?.clearMovement() })
