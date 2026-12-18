@@ -1,11 +1,11 @@
 import './style.css'
 import { catalogue, botanicalNames, category, wildPlant } from './catalogue'
-import { architectures, bladeShapes, growthOf, random, species } from './plants'
+import { architectures, bladeShapes, expandLSystem, growthOf, parseLSystem, random, species } from './plants'
 import type { BranchRecord, Growth, Organ, Plant, RenderStyle } from './plants'
 import { defaultLighting, Stage, thumbnail } from './stage'
 import { ForestAudio } from './atmosphere'
 import { defaultForest, woodlandEnvironment, readCollection, seed, studioEnvironment, uid, writeCollection } from './project'
-import type { Mode, Placement, SavedPlant } from './project'
+import type { ForestSettings, Mode, Placement, SavedPlant } from './project'
 
 const icons = import.meta.glob<string>('../node_modules/lucide-static/icons/{sprout,trees,leaf,bookmark,dices,sliders-horizontal,focus,rotate-3d,move,mouse,expand,grid-3x3,check,plus,x,undo-2,redo-2,sun,trash-2,palette,mouse-pointer-2,shuffle,download,image,box,volume-2,volume-x,wind,folder,search,crosshair,flower-2,layers,copy,pencil,eye,person-standing,link,refresh-ccw}.svg', { eager: true, query: '?raw', import: 'default' })
 const icon = (name: string) => (icons[`../node_modules/lucide-static/icons/${name}.svg`] ?? '').replace('<svg', '<svg aria-hidden="true" focusable="false"')
@@ -99,6 +99,22 @@ let placements: Placement[] = []
 const excluded = new Set<string>()
 let brush: Plant | undefined
 let placing = false
+try {
+  const savedForest = JSON.parse(localStorage.getItem('verdant.forest-session.v1') ?? 'null') as Record<string, unknown> | null
+  if (savedForest && typeof (savedForest.forest as ForestSettings | undefined)?.seed === 'number') {
+    forest = { ...defaultForest, ...(savedForest.forest as ForestSettings) }
+    placements = Array.isArray(savedForest.placements) ? savedForest.placements as Placement[] : []
+    selectedForest = typeof savedForest.selectedForest === 'string' ? savedForest.selectedForest : ''
+    if (Array.isArray(savedForest.excluded)) for (const id of savedForest.excluded as string[]) excluded.add(id)
+    if (savedForest.brush) brush = savedForest.brush as Plant
+    if (Array.isArray(savedForest.snapshotPool)) snapshotPool = savedForest.snapshotPool as Plant[]
+    if (savedForest.environment) environment = { ...environment, ...(savedForest.environment as typeof environment) }
+    if (savedForest.otherEnvironment) otherEnvironment = { ...otherEnvironment, ...(savedForest.otherEnvironment as typeof otherEnvironment) }
+    if (savedForest.lighting) lighting = { ...lighting, ...(savedForest.lighting as typeof lighting) }
+    if (savedForest.otherLighting) otherLighting = { ...otherLighting, ...(savedForest.otherLighting as typeof otherLighting) }
+    if (savedForest.style === 'poly' || savedForest.style === 'realistic' || savedForest.style === 'ultra') style = savedForest.style
+  }
+} catch { /* Forest session restore is best-effort. */ }
 let selectedOrgan = ''
 let isolated = false
 let foliage = true
@@ -119,6 +135,7 @@ let growthT = 1
 let growthAnim = 0
 let compareMode = 0
 let lastSessionSave = 0
+let lastForestSave = 0
 let selectedBranchId = ''
 let graftKind: Organ['kind'] | '' = ''
 let draggingBranch = false
@@ -130,6 +147,8 @@ try { handlesOn = localStorage.getItem('verdant.handles') !== '0' } catch { /* D
 
 let resetOnNew = false
 try { resetOnNew = localStorage.getItem('verdant.reset-on-new') === '1' } catch { /* Default off: reseeding keeps your edits. */ }
+let varySeed = false
+try { varySeed = localStorage.getItem('verdant.vary-seed') === '1' } catch { /* Default off: placements are identical copies. */ }
 
 function clearUserMods() {
   plant.branchMods = undefined
@@ -178,6 +197,16 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
         <button type="button" class="secondary" id="theme-toggle" aria-pressed="false" title="Color theme">${icon('palette')}<span>Theme</span></button>
         <div class="theme-menu" id="theme-menu" hidden></div>
         <button type="button" class="secondary forest-only" id="forest-only" aria-pressed="false" title="Only my placed trees — no wild scatter" hidden>My trees only</button>
+      </div>
+      <div class="forest-actions" id="forest-actions" hidden>
+        <div class="forest-actions-head"><strong id="forest-actions-name"></strong><button type="button" id="forest-actions-close" aria-label="Clear selection">${icon('x')}</button></div>
+        <p id="forest-actions-meta"></p>
+        <div class="forest-actions-row">
+          <button type="button" class="primary big-btn" id="forest-edit">${icon('pencil')}<span>Edit in Studio</span></button>
+          <button type="button" class="secondary big-btn" id="forest-place" aria-pressed="false">${icon('crosshair')}<span>Place a copy</span></button>
+          <button type="button" class="secondary big-btn" id="forest-save">${icon('bookmark')}<span>Save plant</span></button>
+        </div>
+        <label class="check-row forest-vary"><span>Vary seed each placement</span><input type="checkbox" id="vary-seed"></label>
       </div>
       <aside class="inspector" id="inspector" aria-label="Plant controls" hidden>
         <div class="inspector-head"><strong id="inspector-title">Tree</strong><button type="button" id="inspector-close" aria-label="Close controls">${icon('x')}</button></div>
@@ -481,9 +510,25 @@ function renderLibrary() {
       <button type="button" class="tray-main" data-tray-forest="${esc(item.id)}" aria-pressed="${selectedForest === item.id}"><span class="row-swatch">${icon('trees')}</span><span><strong>${esc(item.name)}</strong><small>${item.placements.length} placed · ${item.settings?.placement === 'manual' ? 'manual' : 'random'}</small></span></button>
       <button type="button" class="row-action tray-delete" data-tray-forest-delete="${esc(item.id)}" aria-label="Remove ${esc(item.name)}" title="Remove forest">${icon('trash-2')}</button></span>`).join('')}
     <button type="button" class="tray-token danger" data-clear-saved title="Remove all saved plants and forests, clear the session, and return to the English Oak">${icon('trash-2')}<span><strong>Clear saved</strong><small>${collection.plants.length + collection.forests.length ? `${collection.plants.length} plants · ${collection.forests.length} forests` : 'reset workspace'}</small></span></button>
-    ${mode === 'forest' && brush ? `<span class="tray-token tray-brush"><span><strong>${esc(brush.name)}</strong><small>brush</small></span><span class="action-row"><button class="secondary" type="button" id="save-brush">${icon('bookmark')} Save</button><button class="secondary" type="button" id="edit-brush">${icon('pencil')} Edit</button><button class="secondary" type="button" id="plant-brush">${icon('crosshair')} ${placing ? 'Stop' : 'Place'}</button></span></span>` : ''}`
+    ${mode === 'forest' && brush ? `<span class="tray-token tray-brush"><span><strong>${esc(brush.name)}</strong><small>selected — actions top-right</small></span></span>` : ''}`
   tray.scrollLeft = scroll
   queueThumbs()
+  renderForestActions()
+}
+
+function renderForestActions() {
+  const card = byId('forest-actions')
+  const show = mode === 'forest' && Boolean(brush)
+  card.hidden = !show
+  if (!show || !brush) return
+  byId('forest-actions-name').textContent = brush.name
+  byId('forest-actions-meta').textContent = placing
+    ? `${growthOf(brush).architecture} · ${brush.height.toFixed(1)} m — click the ground to plant a copy there.`
+    : `${growthOf(brush).architecture} · ${brush.height.toFixed(1)} m — edit it, place copies, or save it.`
+  const place = byId<HTMLButtonElement>('forest-place')
+  place.setAttribute('aria-pressed', String(placing))
+  byId<HTMLInputElement>('vary-seed').checked = varySeed
+  place.querySelector('span')!.textContent = placing ? 'Stop placing' : 'Place a copy'
 }
 
 function fieldset(id: string, name: string, body: string, open = true) {
@@ -505,6 +550,29 @@ function color(key: string, title: string, value: string) {
 }
 function check(key: string, title: string, value: boolean) {
   return `<label class="check-row"><span>${title}</span><input data-key="${key}" type="checkbox" ${value ? 'checked' : ''}></label>`
+}
+
+const DEFAULT_LS_TEXT = `axiom: F
+rules:
+F -> FF+[+F-F]-[-F+F]
+angle: 25
+iterations: 5`
+
+function serializeLSystem(): string {
+  const ls = plant.lsystem
+  if (!ls) return DEFAULT_LS_TEXT
+  const rules = Object.entries(ls.rules).map(([from, to]) => `${from} -> ${to}`).join('\n')
+  return `axiom: ${ls.axiom}\nrules:\n${rules}\nangle: ${ls.angle}\niterations: ${ls.iterations}`
+}
+
+function renderLSystem() {
+  return fieldset('lsystem', 'L-System', `
+    <label class="form-row"><span>Specification</span><textarea id="ls-text" rows="8" spellcheck="false" aria-label="L-system specification">${esc(serializeLSystem())}</textarea></label>
+    <p class="hint-note">Classic form: axiom, rules (A -&gt; …), angle in degrees, iterations. Turtle symbols: F/G draw, f move, + − yaw, &amp; ^ pitch, \\ / roll, | turn, [ ] branch, X leafy tip. Grown to your Height, then bend, graft, and scale it like any tree.${plant.lsystem ? ' An L-system is currently driving this plant.' : ''}</p>
+    <div class="action-row">
+      <button type="button" class="secondary" id="ls-grow">${icon('sprout')} Grow L-system</button>
+      ${plant.lsystem ? `<button type="button" class="secondary" id="ls-exit">${icon('x')} Exit to procedural</button>` : ''}
+    </div>`)
 }
 
 function renderForm() {
@@ -586,7 +654,11 @@ function renderDistribution() {
       <button class="secondary" type="button" id="new-random-forest">${icon('dices')} New random forest</button>
       <button class="secondary" type="button" id="new-placed-forest">${icon('crosshair')} New placed forest</button>
     </div>
-    <p class="hint-note">Start random-only, or start placed-only and click ground to plant. Press Save (top) any time to snapshot this forest as a new tray entry.</p>`)
+    <p class="hint-note">Start random-only, or start placed-only and click ground to plant. Press Save (top) any time to snapshot this forest as a new tray entry.</p>
+    <div class="action-row">
+      <button class="secondary" type="button" id="clear-placements">${icon('trash-2')} Clear placements</button>
+      <button class="secondary" type="button" id="reset-forest">${icon('refresh-ccw')} Reset forest</button>
+    </div>`)
     + fieldset('mix', 'Species mix', `<div class="sliders">
       ${slider('forest.canopy', 'Canopy trees', forest.canopy, 0, 100, 1, '%')}
       ${slider('forest.fungi', 'Fungi', forest.fungi, 0, 100, 1, '%')}
@@ -620,7 +692,7 @@ function renderEditor(preserve = false) {
   const scroll = el.scrollTop
   const open = new Map([...el.querySelectorAll<HTMLDetailsElement>('details')].map(detail => [detail.dataset.section, detail.open]))
   el.innerHTML = mode === 'studio'
-    ? renderForm() + renderOrgans() + renderEnvironment()
+    ? renderLSystem() + renderForm() + renderOrgans() + renderEnvironment()
       + `<div class="inspector-tools">${iconButton('Foliage', 'foliage', 'leaf', foliage)}${iconButton('Guides', 'guides', 'grid-3x3', guides)}${iconButton('Scale witness (1.7 m)', 'witness', 'person-standing', witnessOn)}${iconButton('Reset plant', 'reset', 'undo-2')}</div>`
     : renderDistribution() + renderEnvironment()
       + `<div class="inspector-tools">${button(placing ? 'Stop placing' : 'Place plant', 'place', 'crosshair')}${iconButton('Reset woodland', 'reset', 'undo-2')}</div>`
@@ -696,6 +768,16 @@ function draw() {
     } else {
       selectedBranchId = ''
       renderBranchChip()
+      const now = performance.now()
+      if (now - lastForestSave > 800) {
+        lastForestSave = now
+        try {
+          localStorage.setItem('verdant.forest-session.v1', JSON.stringify({
+            forest, placements, selectedForest, excluded: [...excluded], brush, snapshotPool,
+            environment, otherEnvironment, lighting, otherLighting, style,
+          }))
+        } catch { /* Forest session restore is best-effort. */ }
+      }
     }
   }
   reframe = false
@@ -782,11 +864,12 @@ function confirmRemoval(name: string, action: () => void) {
 }
 function clearSavedLibrary() {
   if (!persist({ plants: [], forests: [], organs: collection.organs })) return
-  try { localStorage.removeItem('verdant.session.v1') } catch { /* Nothing to clear. */ }
+  try { localStorage.removeItem('verdant.session.v1'); localStorage.removeItem('verdant.forest-session.v1') } catch { /* Nothing to clear. */ }
   snapshotPool = undefined
   selectedForest = ''
   placements = []
   excluded.clear()
+  forest = { ...defaultForest }
   if (mode === 'forest') switchMode('studio')
   installPlant(catalogue[0], 'preset-0')
   toast('Saved plants and forests cleared — back to the English Oak.')
@@ -825,6 +908,17 @@ function openSave(action: NonNullable<typeof saveAction>, name: string) {
   renderEditor(true)
   schedule()
 }
+function resetForest() {
+  forest = { ...defaultForest, seed: seed() }
+  placements = []
+  snapshotPool = undefined
+  selectedForest = ''
+  excluded.clear()
+  setPlacing(false, false)
+  sync(true)
+  toast('Forest reset — fresh random seed, no placed copies. Saved forests in the tray are untouched.')
+}
+
 function loadForest(id: string) {
   const entry = collection.forests.find(item => item.id === id)
   if (!entry) return
@@ -1079,6 +1173,12 @@ byId<HTMLCanvasElement>('branch-graph').addEventListener('click', event => {
     resetOnNew = toggle.checked
     try { localStorage.setItem('verdant.reset-on-new', resetOnNew ? '1' : '0') } catch { /* Session preference still works. */ }
   })
+  const vary = byId<HTMLInputElement>('vary-seed')
+  vary.checked = varySeed
+  vary.addEventListener('change', () => {
+    varySeed = vary.checked
+    try { localStorage.setItem('verdant.vary-seed', varySeed ? '1' : '0') } catch { /* Session preference still works. */ }
+  })
 }
 // Forest tiles stream in over several frames; keep the triangle count from going stale at "0".
 window.setInterval(() => {
@@ -1200,6 +1300,10 @@ document.addEventListener('click', event => {
       el.setAttribute('aria-pressed', String(!themeMenu.hidden))
       break
     }
+    case 'forest-actions-close': brush = undefined; renderLibrary(); break
+    case 'forest-edit': if (brush) { const item = clone(brush); switchMode('studio'); installPlant(item) } break
+    case 'forest-place': setPlacing(!placing); break
+    case 'forest-save': if (brush) openSave({ kind: 'plant', plant: brush }, brush.name); break
     case 'forest-only': {
       forest.placement = forest.placement === 'manual' ? 'random' : 'manual'
       refreshButtons()
@@ -1210,11 +1314,39 @@ document.addEventListener('click', event => {
         : 'Wild scatter back on around the camera.')
       break
     }
+    case 'ls-grow': {
+      const parsed = parseLSystem(byId<HTMLTextAreaElement>('ls-text').value)
+      if ('error' in parsed) { toast(parsed.error); break }
+      const expanded = expandLSystem(parsed.spec)
+      if (!expanded) { toast('That grows too large — reduce iterations or simplify the rules.'); break }
+      const fCount = [...expanded].filter(c => c === 'F' || c === 'G').length
+      if (fCount > 140000) { toast(`Too many segments (${fCount.toLocaleString()}) — reduce iterations.`); break }
+      pushPast(plantSnap())
+      plant.lsystem = parsed.spec
+      plant.form = 'wild'
+      plant.growth = { ...growthOf(plant) }
+      plant.branchMods = undefined
+      renderEditor(true)
+      schedule(true)
+      toast(`L-system grown: ${fCount.toLocaleString()} segments, scaled to ${plant.height.toFixed(1)} m. Bend, graft, and scale it like any tree.`)
+      break
+    }
+    case 'ls-exit':
+      if (plant.lsystem) {
+        pushPast(plantSnap())
+        delete plant.lsystem
+        plant.branchMods = undefined
+        renderEditor(true)
+        schedule(true)
+        toast('Back to the procedural model.')
+      }
+      break
     case 'inspector-toggle': inspectorOpen = !inspectorOpen; renderEditor(true); break
     case 'inspector-close': inspectorOpen = false; renderEditor(true); break
     case 'seed-reroll': reseed(); break
     case 'handles': setHandles(!handlesOn); break
     case 'reset-plant': {
+      if (mode === 'forest') { resetForest(); break }
       pushPast(plantSnap())
       plant = clone(baseline)
       isolated = false
@@ -1266,6 +1398,13 @@ document.addEventListener('click', event => {
       break
     case 'random-tree': case 'random-plant': installPlant(wildPlant(seed(), el.id === 'random-tree' ? 'tree' : 'plant')); break
     case 'reroll': reseed(); break
+    case 'clear-placements':
+      placements = []
+      renderEditor(true)
+      schedule()
+      toast('Placed copies cleared — saved forest snapshots in the tray are untouched.')
+      break
+    case 'reset-forest': resetForest(); break
     case 'new-random-forest':
       forest = { ...defaultForest, seed: seed(), placement: 'random', source: 'wild' }
       placements = []
@@ -1292,9 +1431,10 @@ document.addEventListener('click', event => {
       library = 'generated'; sync()
       break
     case 'reset':
-      if (mode === 'studio') { plant = clone(baseline); isolated = false; selectedBranchId = ''; graftKind = '' }
-      else { forest = { ...defaultForest }; snapshotPool = undefined; excluded.clear() }
-      renderLibrary(); renderEditor(true); schedule(true)
+      if (mode === 'studio') {
+        plant = clone(baseline); isolated = false; selectedBranchId = ''; graftKind = ''
+        renderLibrary(); renderEditor(true); schedule(true)
+      } else resetForest()
       break
     case 'plant-brush': case 'place': case 'place-view': setPlacing(!placing); break
     case 'stop-place': setPlacing(false); break
@@ -1515,7 +1655,9 @@ host.addEventListener('click', event => {
   if (!brush) return
   const point = stage?.groundPoint(event.clientX, event.clientY)
   if (!point) { toast('Aim at the ground to place a specimen.'); return }
-  placements = [...placements, { id: uid(), x: point.x, z: point.z, angle: random(seed())() * 6.283, plant: clone(brush) }]
+  const specimen = clone(brush)
+  if (varySeed) specimen.seed = seed()
+  placements = [...placements, { id: uid(), x: point.x, z: point.z, angle: random(seed())() * 6.283, plant: specimen }]
   renderEditor(true); schedule()
 })
 const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'BracketLeft', 'BracketRight'])

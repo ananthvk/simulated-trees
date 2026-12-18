@@ -20,6 +20,13 @@ export interface Organ {
   branch?: number
 }
 
+export interface LSystemSpec {
+  axiom: string
+  rules: Record<string, string>
+  angle: number
+  iterations: number
+}
+
 /** Bend applied to one branch: the curve is offset by this × t², so the tip moves by exactly this vector. */
 export type BranchOffset = [number, number, number]
 
@@ -87,6 +94,8 @@ export interface Plant {
   env?: { shade: [number, number]; strength: number }
   /** Uniform overall size multiplier (1 = natural size). Applied inside generation. */
   size?: number
+  /** When set, generation uses this L-system instead of the procedural model. */
+  lsystem?: LSystemSpec
 }
 
 /** Returns the plant with height/spread/trunk (and absolute organ sizes) scaled by `size`. */
@@ -812,11 +821,195 @@ function composite(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
   }
 }
 
+export function parseLSystem(text: string): { spec: LSystemSpec } | { error: string } {
+  let axiom = ''
+  let angle = 25
+  let iterations = 5
+  const rules: Record<string, string> = {}
+  let inRules = false
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/\/\/.*$/, '').replace(/#.*$/, '').trim()
+    if (!line) continue
+    const axiomMatch = line.match(/^(?:axiom|initial|start)\s*:\s*(.+)$/i)
+    if (axiomMatch) { axiom = axiomMatch[1].replace(/\s+/g, ''); continue }
+    const angleMatch = line.match(/^(?:angle|delta)\s*:\s*([\d.]+)/i)
+    if (angleMatch) { angle = Number(angleMatch[1]); continue }
+    const iterMatch = line.match(/^(?:iterations?|steps?|depth|n)\s*:\s*(\d+)/i)
+    if (iterMatch) { iterations = Number(iterMatch[1]); continue }
+    if (/^rules?\s*:?\s*$/i.test(line)) { inRules = true; continue }
+    const ruleMatch = line.match(/^([A-Za-z])\s*(?:->|=>|=)\s*(.+)$/)
+    if (ruleMatch) { rules[ruleMatch[1]] = ruleMatch[2].replace(/\s+/g, ''); continue }
+    if (!axiom && !inRules) axiom = line.replace(/\s+/g, '')
+  }
+  if (!axiom) return { error: 'No axiom found — add a line like "axiom: F".' }
+  if (!Number.isFinite(angle) || angle <= 0 || angle > 180) return { error: 'Angle must be between 1 and 180 degrees.' }
+  if (!Number.isFinite(iterations) || iterations < 0 || iterations > 12) return { error: 'Iterations must be between 0 and 12.' }
+  return { spec: { axiom, rules, angle, iterations } }
+}
+
+export function expandLSystem(spec: LSystemSpec, cap = 400000): string | null {
+  let current = spec.axiom
+  for (let i = 0; i < spec.iterations; i++) {
+    let next = ''
+    for (const ch of current) {
+      next += spec.rules[ch] ?? ch
+      if (next.length > cap) return null
+    }
+    current = next
+  }
+  return current
+}
+
+let lsystemCache: { key: string; expanded: string } | undefined
+function expandedLSystem(spec: LSystemSpec): string {
+  const key = JSON.stringify(spec)
+  if (lsystemCache?.key === key) return lsystemCache.expanded
+  const expanded = expandLSystem(spec) ?? spec.axiom
+  lsystemCache = { key, expanded }
+  return expanded
+}
+
+function lsystem(p: Plant, mesh: MeshData, detail: number, leafy: boolean) {
+  const spec = p.lsystem!
+  const expanded = expandedLSystem(spec)
+  const stepAngle = T.MathUtils.degToRad(spec.angle)
+  const wood = new T.Color(p.bark)
+  const leafColor = new T.Color(p.leaf)
+  const rng = random(p.seed)
+
+  interface Run { points: T.Vector3[]; depth: number; id: string }
+  interface Tip { point: T.Vector3; dir: T.Vector3; run: Run }
+  const runs: Run[] = []
+  const tips: Tip[] = []
+  let pos = v(0, 0, 0)
+  let heading = v(0, 1, 0)
+  let left = v(1, 0, 0)
+  let upVec = v(0, 0, 1)
+  let depth = 0
+  const stack: { pos: T.Vector3; heading: T.Vector3; left: T.Vector3; up: T.Vector3 }[] = []
+  let segments = 0
+  const newRun = (): Run => {
+    const run: Run = { points: [pos.clone()], depth, id: `ls-${runs.length}` }
+    runs.push(run)
+    return run
+  }
+  let current = newRun()
+  const rotate = (axis: T.Vector3, rad: number) => {
+    heading.applyAxisAngle(axis, rad).normalize()
+    left.applyAxisAngle(axis, rad).normalize()
+    upVec.applyAxisAngle(axis, rad).normalize()
+  }
+  for (let i = 0; i < expanded.length && segments <= 140000; i++) {
+    const ch = expanded[i]
+    if (ch === 'F' || ch === 'G') {
+      pos = pos.clone().addScaledVector(heading, 1)
+      current.points.push(pos.clone())
+      segments++
+    } else if (ch === 'f') {
+      pos = pos.clone().addScaledVector(heading, 1)
+      current = newRun()
+    } else if (ch === '+') rotate(upVec, stepAngle)
+    else if (ch === '-') rotate(upVec, -stepAngle)
+    else if (ch === '&') rotate(left, stepAngle)
+    else if (ch === '^') rotate(left, -stepAngle)
+    else if (ch === '\\') rotate(heading, stepAngle)
+    else if (ch === '/') rotate(heading, -stepAngle)
+    else if (ch === '|') rotate(upVec, Math.PI)
+    else if (ch === '[') {
+      stack.push({ pos: pos.clone(), heading: heading.clone(), left: left.clone(), up: upVec.clone() })
+      depth++
+      current = newRun()
+    } else if (ch === ']') {
+      tips.push({ point: pos.clone(), dir: heading.clone(), run: current })
+      const state = stack.pop()
+      if (state) { pos = state.pos; heading = state.heading; left = state.left; upVec = state.up }
+      depth = Math.max(0, depth - 1)
+      current = newRun()
+    } else if (ch === 'X') {
+      tips.push({ point: pos.clone(), dir: heading.clone(), run: current })
+    }
+  }
+  tips.push({ point: pos.clone(), dir: heading.clone(), run: current })
+
+  // Normalize the unit-space walk to the plant's target height, centered on its base.
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity
+  const scan = (pt: T.Vector3) => {
+    minX = Math.min(minX, pt.x); maxX = Math.max(maxX, pt.x)
+    minY = Math.min(minY, pt.y); maxY = Math.max(maxY, pt.y)
+    minZ = Math.min(minZ, pt.z); maxZ = Math.max(maxZ, pt.z)
+  }
+  for (const run of runs) for (const pt of run.points) scan(pt)
+  if (!Number.isFinite(minY)) return
+  const yExtent = Math.max(.0001, maxY - minY)
+  const scale = p.height / yExtent
+  const cx = (minX + maxX) / 2
+  const cz = (minZ + maxZ) / 2
+  const norm = (pt: T.Vector3) => v((pt.x - cx) * scale, (pt.y - minY) * scale, (pt.z - cz) * scale)
+  const growth = growthOf(p)
+  const tubeSides = mesh.realistic ? 8 : 6
+
+  runs.forEach((run, runIndex) => {
+    if (run.points.length < 2) return
+    const rawPoints = run.points.map(norm)
+    const cumulative = [0]
+    for (let i = 1; i < rawPoints.length; i++) cumulative.push(cumulative[i - 1] + rawPoints[i].distanceTo(rawPoints[i - 1]))
+    const total = Math.max(.0001, cumulative[cumulative.length - 1])
+    const bend = modOffset(p, run.id)
+    const points = rawPoints.map((pt, i) => pt.clone().addScaledVector(bend, (cumulative[i] / total) ** 2))
+    const startR = Math.max(.004, p.trunk * .55 * .72 ** run.depth)
+    const endR = Math.max(.002, p.trunk * .55 * .72 ** (run.depth + 1))
+    const dir = rawPoints[rawPoints.length - 1].clone().sub(rawPoints[0])
+    mesh.beginBranch({
+      id: run.id, index: run.depth === 0 && runIndex === 0 ? -1 : runIndex,
+      kind: run.depth === 0 ? 'Trunk' : 'Branch',
+      label: run.depth === 0 ? `Run ${runIndex + 1}` : `Branch ${runIndex + 1} (depth ${run.depth})`,
+      parent: run.depth === 0 ? 'Ground' : `Depth ${run.depth - 1}`, depth: run.depth,
+      base: tuple(points[0]), tip: tuple(points[points.length - 1]), points: points.map(tuple),
+      radius: startR, length: total,
+      angleDeg: T.MathUtils.radToDeg(Math.atan2(dir.z, dir.x)), offset: tuple(bend),
+    })
+    mesh.tube(points, startR, endR, wood, rng, tubeSides)
+    mesh.endBranch()
+  })
+
+  if (!leafy) return
+  const leafRng = random(p.seed ^ 0x1234abcd)
+  const leafSize = growth.leafSize || p.height * .035
+  const leafWidth = growth.leafWidth || .62
+  if (p.organs?.length && runs[0]) {
+    const basePoint = norm(runs[0].points[0])
+    for (const organ of p.organs) {
+      if (organ.location === 'Base') attachOrgan(mesh, organ, basePoint, v(0, 1, 0), leafRng, detail)
+    }
+  }
+  for (const tip of tips) {
+    const bend = modOffset(p, tip.run.id)
+    const at = norm(tip.point).add(bend)
+    const count = Math.max(2, Math.round((3 + p.density * .09) * detail))
+    for (let j = 0; j < count; j++) {
+      const a = leafRng() * tau
+      const direction = v(Math.cos(a), leafRng() * .9 + .25, Math.sin(a)).lerp(tip.dir, .35).normalize()
+      const size = leafSize * (.6 + leafRng() * .8)
+      const tint = leafColor.clone().offsetHSL((leafRng() - .5) * .08, (leafRng() - .5) * .1, (leafRng() - .5) * .14)
+      mesh.leaf(at.clone().addScaledVector(direction, size * .3), direction, size, size * leafWidth, tint, leafRng() * tau)
+    }
+    if (p.organs?.length) {
+      const runIndex = runs.indexOf(tip.run)
+      for (const organ of p.organs) {
+        if (organ.location !== 'Tips') continue
+        if (organ.branch !== undefined && organ.branch !== runIndex) continue
+        attachOrgan(mesh, organ, at, tip.dir, leafRng, detail)
+      }
+    }
+  }
+}
+
 export function generatePlantDetailed(input: Plant, detail = 1, leafy = true, style: RenderStyle = 'poly'): PlantDetail {
   const plant = plantAtSize(input)
   const data = new MeshData(style)
   const rng = random(plant.seed)
-  if (plant.growth || plant.organs?.length) composite(plant, data, detail, leafy)
+  if (plant.lsystem) lsystem(plant, data, detail, leafy)
+  else if (plant.growth || plant.organs?.length) composite(plant, data, detail, leafy)
   else if (species[plant.form].type === 'Tree') tree(plant, data, rng, detail, leafy)
   else understory(plant, data, rng, leafy)
   const totalVertices = data.finishRecords()
